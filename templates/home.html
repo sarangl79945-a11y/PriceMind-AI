@@ -12,15 +12,57 @@
 
     <form class="search-box"
           action="{{ url_for('search_products') }}"
-          method="POST">
+          method="POST"
+          onsubmit="const button = this.querySelector('button[type=submit]'); button.disabled = true; button.querySelector('.search-button-label').textContent = 'Searching…'; button.querySelector('.search-spinner').classList.remove('d-none');">
         <input type="text"
                name="query"
                placeholder="Search for a product (e.g. iPhone 15, Galaxy S24)..."
                aria-label="Search for a product"
                required>
-        <button type="submit">Search</button>
+        <button type="submit">
+            <span class="search-button-label">Search</span>
+            <span class="spinner-border spinner-border-sm ms-2 d-none search-spinner" role="status">
+                <span class="visually-hidden">Searching...</span>
+            </span>
+        </button>
     </form>
 </section>
+
+<section class="features px-0 py-3" id="manual-price-tracking">
+    <h2 class="section-title">Track a Product Price</h2>
+    <p class="text-center text-muted mb-4">
+        Add a retailer product page and save its price manually when automatic extraction is unavailable.
+    </p>
+    <div class="feature-card mx-auto" style="max-width: 720px;">
+        <form action="{{ url_for('manual_products') }}" method="POST">
+            <input type="hidden" name="action" value="add">
+            <label class="form-label fw-semibold" for="manual-product-name">Product name</label>
+            <div class="input-group mb-3">
+                <input class="form-control" id="manual-product-name" name="product_name"
+                       placeholder="e.g. iPhone 15 128GB" maxlength="255" required>
+                <a class="btn btn-outline-secondary" id="google-product-search"
+                   href="https://www.google.com/search" target="_blank"
+                   rel="noopener noreferrer">Search Google</a>
+            </div>
+            <label class="form-label fw-semibold" for="manual-product-url">Retailer product URL</label>
+            <input class="form-control mb-3" id="manual-product-url" name="product_url"
+                   type="url" placeholder="https://www.example.com/product-page" required>
+            <button class="btn btn-primary" type="submit">Add Product</button>
+            <a class="btn btn-outline-primary ms-2" href="{{ url_for('manual_products') }}">
+                View Saved Products
+            </a>
+        </form>
+    </div>
+</section>
+
+<script>
+    const manualProductName = document.getElementById('manual-product-name');
+    const googleProductSearch = document.getElementById('google-product-search');
+    manualProductName.addEventListener('input', () => {
+        googleProductSearch.href = 'https://www.google.com/search?q=' +
+            encodeURIComponent(manualProductName.value.trim());
+    });
+</script>
 
 <section id="features" class="features px-0 py-3">
     <h2 class="section-title">Why Choose PriceMind AI?</h2>

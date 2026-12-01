@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block title %}Saved Product Prices | PriceMind AI{% endblock %}
+
+{% block content %}
+<section class="features px-0 py-3">
+    <h1 class="section-title">Saved Product Prices</h1>
+    <p class="text-center text-muted mb-4">
+        Review your saved retailer prices and refresh them when you choose.
+    </p>
+
+    {% if message %}
+    <div class="alert alert-warning" role="status">{{ message }}</div>
+    {% endif %}
+
+    {% if pending %}
+    <div class="card border-0 shadow-sm rounded-4 mb-4">
+        <div class="card-body p-4">
+            <h2 class="h5 fw-bold">Enter the price manually</h2>
+            <p class="text-muted">{{ pending.product_name }} — {{ pending.store_name }}</p>
+            <p class="small text-break">{{ pending.product_url }}</p>
+            <form action="{{ url_for('manual_products') }}" method="POST">
+                <input type="hidden" name="action" value="{{ pending.action }}">
+                <input type="hidden" name="product_name" value="{{ pending.product_name }}">
+                <input type="hidden" name="product_url" value="{{ pending.product_url }}">
+                {% if pending.price_id %}
+                <input type="hidden" name="price_id" value="{{ pending.price_id }}">
+                {% endif %}
+                <label class="form-label" for="manual-price">Current price (INR)</label>
+                <input class="form-control mb-3" id="manual-price" name="price"
+                       type="number" min="0.01" step="0.01"
+                       value="{{ pending.price or '' }}" required>
+                <label class="form-label" for="manual-original-price">Original price (optional)</label>
+                <input class="form-control mb-3" id="manual-original-price" name="original_price"
+                       type="number" min="0.01" step="0.01"
+                       value="{{ pending.original_price or '' }}">
+                <button class="btn btn-primary" type="submit">Save Manual Price</button>
+            </form>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if products %}
+    <div class="feature-grid">
+        {% for product in products %}
+        <article class="feature-card">
+            {% if product.image_url %}
+            <img src="{{ product.image_url }}" alt="{{ product.product_name }}"
+                 class="img-fluid mb-3" loading="lazy">
+            {% endif %}
+            <h2 class="h5">{{ product.product_name }}</h2>
+            {% if product.brand %}<p class="mb-1">Brand: {{ product.brand }}</p>{% endif %}
+            <p class="mb-1">Retailer: {{ product.store_name }}</p>
+            <p class="h4 text-primary fw-bold mt-3">₹{{ "%.2f"|format(product.price) }}</p>
+            {% if product.original_price %}
+            <p class="text-muted">Original price: ₹{{ "%.2f"|format(product.original_price) }}</p>
+            {% endif %}
+            <p class="small mb-2">
+                Price source:
+                {% if product.price_source == "manual" %}
+                    <strong>Manually entered</strong>
+                {% elif product.price_source == "automatic" %}
+                    <strong>Extracted from product data</strong>
+                {% else %}
+                    <strong>Not recorded</strong>
+                {% endif %}
+            </p>
+            <p class="small text-muted">Last updated: {{ product.last_updated }}</p>
+            <form action="{{ url_for('manual_products') }}" method="POST">
+                <input type="hidden" name="action" value="refresh">
+                <input type="hidden" name="price_id" value="{{ product.price_id }}">
+                <button class="btn btn-outline-primary btn-sm" type="submit">Refresh Price</button>
+                {% if product.product_url %}
+                <a class="btn btn-link btn-sm" href="{{ product.product_url }}"
+                   target="_blank" rel="noopener noreferrer">Open retailer page</a>
+                {% endif %}
+            </form>
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+        {% if not pending %}
+        <p class="text-center text-muted">No saved product prices yet.</p>
+        {% endif %}
+    {% endif %}
+
+    <p class="text-center mt-4">
+        <a href="{{ url_for('home') }}#manual-price-tracking" class="btn btn-outline-secondary">Add another product</a>
+    </p>
+</section>
+{% endblock %}

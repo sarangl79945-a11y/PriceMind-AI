@@ -68,9 +68,13 @@ def create_tables():
             product_id INT NOT NULL,
             store_id INT NOT NULL,
             price DECIMAL(10, 2) NOT NULL,
+            original_price DECIMAL(10, 2),
             product_url VARCHAR(500),
+            price_source VARCHAR(20) NOT NULL DEFAULT 'unknown',
             last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
+
+            UNIQUE KEY uq_product_prices_url (product_url),
 
             FOREIGN KEY (product_id)
                 REFERENCES products(product_id),
