@@ -116,6 +116,58 @@ class ManualPriceRouteTests(unittest.TestCase):
         application.app.config["TESTING"] = True
         self.client = application.app.test_client()
 
+    def test_home_contains_offer_finder_and_search_is_at_page_bottom(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        page = response.data.decode("utf-8")
+        self.assertIn("Find Offers", page)
+        self.assertIn('id="manual-product-url" name="product_url"', page)
+        self.assertLess(page.index('id="features"'), page.index('id="backup-product-search"'))
+        self.assertEqual(page.count("Search for a product (e.g. iPhone 15, Galaxy S24)..."), 1)
+
+    @patch("app.find_product_offers", return_value={"offers": [], "provider": "Google Search"})
+    def test_offer_finder_api_returns_json_without_redirect(self, _offers):
+        response = self.client.post(
+            "/api/find-offers",
+            json={"product_url": "https://amazon.in/dp/example", "product_name": "Example phone"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["provider"], "Google Search")
+
+    @patch("app.save_product_without_price", return_value={"product_id": 8, "duplicate": False})
+    @patch("app.list_saved_prices", return_value=[])
+    @patch("app.fetch_product_details")
+    def test_add_product_without_retailer_url_saves_catalog_item(self, fetch, _list, save):
+        response = self.client.post(
+            "/manual-products",
+            data={
+                "action": "add",
+                "product_name": "Example Phone",
+                "product_url": "",
+                "image_url": "https://images.example/phone.jpg",
+                "brand": "Example",
+            },
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Product added to your product list", response.data)
+        save.assert_called_once_with(
+            product_name="Example Phone",
+            image_url="https://images.example/phone.jpg",
+            brand="Example",
+        )
+        fetch.assert_not_called()
+
+    @patch("app.get_live_products", return_value=[{
+        "product_name": "Example Phone", "image_url": "https://images.example/phone.jpg",
+        "price": 123.0, "store_name": "Example Store", "search_provider": "Google Search",
+    }])
+    def test_add_product_search_api_returns_internal_picker_results(self, _search):
+        response = self.client.post("/api/product-search", json={"query": "Example Phone"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["provider"], "Google Search")
+        self.assertEqual(response.get_json()["products"][0]["product_name"], "Example Phone")
+
     @patch("app.list_saved_prices", return_value=[])
     @patch("app.fetch_product_details", side_effect=manual_prices.ManualPriceError(
         "The retailer blocked or rate-limited this request. Enter the current price manually."

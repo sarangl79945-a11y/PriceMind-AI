@@ -1,12 +1,14 @@
 
 import os
 import re
+import logging
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict, Any
 
 from dotenv import load_dotenv
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 
 class DataBlueService:
@@ -17,7 +19,7 @@ class DataBlueService:
         self.client = None
 
         if not self.api_key:
-            print("DataBlue API key is not configured.")
+            logger.error("DataBlue API key is not configured.")
             return
 
         try:
@@ -29,8 +31,8 @@ class DataBlueService:
                 max_retries=1,
             )
 
-        except Exception as error:
-            print(f"Could not initialize DataBlue: {error}")
+        except Exception:
+            logger.error("Could not initialize DataBlue client")
 
     # ---------------------------------------------------------
     # Amazon search
@@ -58,8 +60,8 @@ class DataBlueService:
                 if (item := self._normalize_amazon(product)) is not None
             ]
 
-        except Exception as error:
-            print(f"DataBlue Amazon search failed: {error}")
+        except Exception:
+            logger.error("DataBlue Amazon search failed")
             return []
 
     # ---------------------------------------------------------
@@ -87,8 +89,8 @@ class DataBlueService:
                 if (item := self._normalize_flipkart(product)) is not None
             ]
 
-        except Exception as error:
-            print(f"DataBlue Flipkart search failed: {error}")
+        except Exception:
+            logger.error("DataBlue Flipkart search failed")
             return []
 
     # ---------------------------------------------------------
@@ -114,9 +116,9 @@ class DataBlueService:
                 for product in products
                 if (item := self._normalize_ajio(product)) is not None
             ]
-        except Exception as error:
+        except Exception:
             # Keep API error details out of the page and logs; fail softly.
-            print("DataBlue AJIO search failed; continuing without AJIO results.")
+            logger.error("DataBlue AJIO search failed; continuing without AJIO results.")
             return []
 
     # ---------------------------------------------------------

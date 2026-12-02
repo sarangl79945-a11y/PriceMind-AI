@@ -19,10 +19,21 @@
             <h2 class="h5 fw-bold">Enter the price manually</h2>
             <p class="text-muted">{{ pending.product_name }} — {{ pending.store_name }}</p>
             <p class="small text-break">{{ pending.product_url }}</p>
+            {% if pending.image_url %}
+            <img src="{{ pending.image_url }}" alt="{{ pending.product_name or 'Selected product' }}"
+                 class="img-thumbnail mb-3" style="max-width: 180px; max-height: 180px; object-fit: contain;">
+            {% endif %}
             <form action="{{ url_for('manual_products') }}" method="POST">
                 <input type="hidden" name="action" value="{{ pending.action }}">
+                {% if pending.action == "manual_add" %}
+                <label class="form-label" for="pending-product-name">Product name</label>
+                <input class="form-control mb-3" id="pending-product-name" name="product_name"
+                       value="{{ pending.product_name }}" maxlength="255" required>
+                {% else %}
                 <input type="hidden" name="product_name" value="{{ pending.product_name }}">
+                {% endif %}
                 <input type="hidden" name="product_url" value="{{ pending.product_url }}">
+                <input type="hidden" name="image_url" value="{{ pending.image_url or '' }}">
                 {% if pending.price_id %}
                 <input type="hidden" name="price_id" value="{{ pending.price_id }}">
                 {% endif %}

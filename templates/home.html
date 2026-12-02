@@ -10,22 +10,7 @@
         and get AI-powered Buy Now or Wait recommendations before you spend.
     </p>
 
-    <form class="search-box"
-          action="{{ url_for('search_products') }}"
-          method="POST"
-          onsubmit="const button = this.querySelector('button[type=submit]'); button.disabled = true; button.querySelector('.search-button-label').textContent = 'Searching…'; button.querySelector('.search-spinner').classList.remove('d-none');">
-        <input type="text"
-               name="query"
-               placeholder="Search for a product (e.g. iPhone 15, Galaxy S24)..."
-               aria-label="Search for a product"
-               required>
-        <button type="submit">
-            <span class="search-button-label">Search</span>
-            <span class="spinner-border spinner-border-sm ms-2 d-none search-spinner" role="status">
-                <span class="visually-hidden">Searching...</span>
-            </span>
-        </button>
-    </form>
+
 </section>
 
 <section class="features px-0 py-3" id="manual-price-tracking">
@@ -37,16 +22,30 @@
         <form action="{{ url_for('manual_products') }}" method="POST">
             <input type="hidden" name="action" value="add">
             <label class="form-label fw-semibold" for="manual-product-name">Product name</label>
-            <div class="input-group mb-3">
+            <div class="input-group mb-2">
                 <input class="form-control" id="manual-product-name" name="product_name"
-                       placeholder="e.g. iPhone 15 128GB" maxlength="255" required>
-                <a class="btn btn-outline-secondary" id="google-product-search"
-                   href="https://www.google.com/search" target="_blank"
-                   rel="noopener noreferrer">Search Google</a>
+                       placeholder="e.g. iPhone 15 128GB" maxlength="255">
+                <button class="btn btn-outline-primary" id="manual-product-search" type="button">Search</button>
             </div>
-            <label class="form-label fw-semibold" for="manual-product-url">Retailer product URL</label>
-            <input class="form-control mb-3" id="manual-product-url" name="product_url"
-                   type="url" placeholder="https://www.example.com/product-page" required>
+            <div id="manual-product-search-status" class="small text-muted mb-2" role="status" aria-live="polite"></div>
+            <div id="manual-product-search-results" class="list-group mb-3" aria-label="Product search results"></div>
+            <div id="manual-product-preview" class="mb-3" hidden>
+                <img id="manual-product-preview-image" class="img-thumbnail mb-2" alt="Selected product" style="max-width: 180px; max-height: 180px; object-fit: contain;">
+            </div>
+            <input type="hidden" name="brand" id="manual-product-brand">
+            <input type="hidden" name="store_name" id="manual-product-store">
+            <input type="hidden" name="search_provider" id="manual-product-provider">
+            <label class="form-label fw-semibold" for="manual-product-image-url">Product image URL (optional)</label>
+            <input class="form-control mb-3" id="manual-product-image-url" name="image_url"
+                   type="url" placeholder="Filled when available from the selected result">
+            <label class="form-label fw-semibold" for="manual-product-url">Retailer product URL (optional)</label>
+            <div class="input-group mb-3">
+                <input class="form-control" id="manual-product-url" name="product_url"
+                       type="url" placeholder="Paste product URL here">
+                <button class="btn btn-outline-success" id="find-product-offers" type="button">Find Offers</button>
+            </div>
+            <div id="product-offer-status" class="small text-muted mb-3" role="status" aria-live="polite"></div>
+            <section id="product-offer-results" class="mb-4" aria-label="Product offer comparison"></section>
             <button class="btn btn-primary" type="submit">Add Product</button>
             <a class="btn btn-outline-primary ms-2" href="{{ url_for('manual_products') }}">
                 View Saved Products
@@ -56,12 +55,221 @@
 </section>
 
 <script>
-    const manualProductName = document.getElementById('manual-product-name');
-    const googleProductSearch = document.getElementById('google-product-search');
-    manualProductName.addEventListener('input', () => {
-        googleProductSearch.href = 'https://www.google.com/search?q=' +
-            encodeURIComponent(manualProductName.value.trim());
+(() => {
+    const nameInput = document.getElementById('manual-product-name');
+    const searchButton = document.getElementById('manual-product-search');
+    const status = document.getElementById('manual-product-search-status');
+    const results = document.getElementById('manual-product-search-results');
+    const imageInput = document.getElementById('manual-product-image-url');
+    const urlInput = document.getElementById('manual-product-url');
+    const preview = document.getElementById('manual-product-preview');
+    const previewImage = document.getElementById('manual-product-preview-image');
+    const brandInput = document.getElementById('manual-product-brand');
+    const storeInput = document.getElementById('manual-product-store');
+    const providerInput = document.getElementById('manual-product-provider');
+
+    const setPreview = (value) => {
+        try {
+            const parsed = new URL(value);
+            if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Invalid image URL');
+            previewImage.src = parsed.href;
+            preview.hidden = false;
+        } catch (_) {
+            previewImage.removeAttribute('src');
+            preview.hidden = true;
+        }
+    };
+    imageInput.addEventListener('input', () => setPreview(imageInput.value.trim()));
+
+    searchButton.addEventListener('click', async () => {
+        const query = nameInput.value.trim();
+        results.replaceChildren();
+        if (!query) {
+            status.textContent = 'Enter a product name to search.';
+            nameInput.focus();
+            return;
+        }
+        searchButton.disabled = true;
+        status.textContent = 'Searching products…';
+        try {
+            const response = await fetch('{{ url_for("product_search_api") }}', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({query})
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Product search is temporarily unavailable.');
+            status.textContent = data.provider ? `Results from ${data.provider}` : 'No products found. Try another search.';
+            (data.products || []).forEach((product) => {
+                const row = document.createElement('div');
+                row.className = 'list-group-item d-flex align-items-center gap-3 flex-wrap';
+                if (product.image_url) {
+                    const image = document.createElement('img');
+                    image.src = product.image_url;
+                    image.alt = '';
+                    image.loading = 'lazy';
+                    image.style.cssText = 'width:64px;height:64px;object-fit:contain';
+                    row.append(image);
+                }
+                const description = document.createElement('div');
+                description.className = 'flex-grow-1';
+                const title = document.createElement('div');
+                title.className = 'fw-semibold';
+                title.textContent = product.product_name || 'Product';
+                description.append(title);
+                const details = [product.store_name, product.price != null ? `₹${product.price}` : null].filter(Boolean).join(' · ');
+                if (details) {
+                    const detailLine = document.createElement('div');
+                    detailLine.className = 'small text-muted';
+                    detailLine.textContent = details;
+                    description.append(detailLine);
+                }
+                row.append(description);
+                const select = document.createElement('button');
+                select.type = 'button';
+                select.className = 'btn btn-sm btn-outline-primary';
+                select.textContent = 'Select';
+                select.addEventListener('click', () => {
+                    nameInput.value = product.product_name || '';
+                    imageInput.value = product.image_url || '';
+                    urlInput.value = product.product_url || '';
+                    brandInput.value = product.brand || '';
+                    storeInput.value = product.store_name || '';
+                    providerInput.value = product.search_provider || data.provider || '';
+                    setPreview(imageInput.value);
+                    status.textContent = 'Product selected. You can edit its name and URLs before adding it.';
+                });
+                row.append(select);
+                results.append(row);
+            });
+            if (!(data.products || []).length && !data.provider) {
+                status.textContent = 'Product search is temporarily unavailable. Please try again later.';
+            }
+        } catch (error) {
+            status.textContent = error.message || 'Product search is temporarily unavailable. Please try again later.';
+        } finally {
+            searchButton.disabled = false;
+        }
     });
+})();
+</script>
+
+<script>
+(() => {
+    const button = document.getElementById('find-product-offers');
+    const urlInput = document.getElementById('manual-product-url');
+    const nameInput = document.getElementById('manual-product-name');
+    const status = document.getElementById('product-offer-status');
+    const results = document.getElementById('product-offer-results');
+    const imageInput = document.getElementById('manual-product-image-url');
+    const preview = document.getElementById('manual-product-preview');
+    const previewImage = document.getElementById('manual-product-preview-image');
+    const brandInput = document.getElementById('manual-product-brand');
+    const providerInput = document.getElementById('manual-product-provider');
+    const safeUrl = (value) => {
+        try {
+            const url = new URL(value);
+            return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+        } catch (_) { return null; }
+    };
+    const addText = (parent, tag, text, classes) => {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        if (classes) node.className = classes;
+        parent.append(node);
+        return node;
+    };
+
+    button.addEventListener('click', async () => {
+        const productUrl = safeUrl(urlInput.value.trim());
+        if (!productUrl) {
+            status.textContent = 'Enter a valid HTTP or HTTPS retailer product URL.';
+            urlInput.focus();
+            return;
+        }
+        button.disabled = true;
+        results.replaceChildren();
+        status.textContent = 'Identifying the product and comparing offers…';
+        try {
+            const response = await fetch('{{ url_for("find_product_offers_api") }}', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({product_url: productUrl, product_name: nameInput.value.trim(), brand: brandInput.value.trim()})
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Offer search is temporarily unavailable.');
+            if (data.product) {
+                nameInput.value = nameInput.value.trim() || data.product.product_name || '';
+                brandInput.value = data.product.brand || brandInput.value;
+                if (data.product.image_url && !imageInput.value) {
+                    imageInput.value = data.product.image_url;
+                    const imageUrl = safeUrl(data.product.image_url);
+                    if (imageUrl) { previewImage.src = imageUrl; preview.hidden = false; }
+                }
+            }
+            addText(results, 'h3', data.product?.product_name || 'Product offers', 'h5 mb-2');
+            if (data.provider) addText(results, 'span', data.provider, 'badge text-bg-primary mb-3');
+            if (data.lowest_price) {
+                addText(results, 'p', `Lowest verified price: ₹${data.lowest_price.price} at ${data.lowest_price.store_name}`, 'alert alert-success py-2');
+            }
+            const grid = document.createElement('div');
+            grid.className = 'row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3';
+            for (const offer of (data.offers || [])) {
+                const col = document.createElement('div');
+                col.className = 'col';
+                const card = document.createElement('article');
+                card.className = 'card h-100 shadow-sm';
+                const body = document.createElement('div');
+                body.className = 'card-body d-flex flex-column';
+                const imageUrl = safeUrl(offer.image_url || '');
+                if (imageUrl) {
+                    const image = document.createElement('img');
+                    image.src = imageUrl;
+                    image.alt = offer.product_name || 'Product image';
+                    image.loading = 'lazy';
+                    image.className = 'img-fluid rounded mb-3';
+                    image.style.cssText = 'height:150px;object-fit:contain';
+                    body.append(image);
+                }
+                addText(body, 'h4', offer.store_name || 'Retailer', 'h6');
+                addText(body, 'p', offer.product_name || data.product?.product_name || '', 'small text-muted');
+                if (offer.price != null) addText(body, 'p', `₹${offer.price}`, 'h4 text-primary fw-bold mb-1');
+                else addText(body, 'p', 'Price not available', 'text-muted');
+                if (offer.price != null && offer.original_price != null && Number(offer.original_price) > Number(offer.price)) {
+                    addText(body, 'p', `Original price: ₹${offer.original_price}`, 'small text-muted mb-1');
+                    addText(body, 'p', `${Math.round((1 - Number(offer.price) / Number(offer.original_price)) * 100)}% off`, 'small text-success');
+                }
+                addText(body, 'p', `Source: ${offer.search_provider || data.provider || 'Search provider'}`, 'small text-muted mt-auto');
+                const href = safeUrl(offer.product_url || '');
+                if (href) {
+                    const link = addText(body, 'a', offer.purchase_label || `Visit ${offer.store_name || 'product page'}`, 'btn btn-primary btn-sm align-self-start mt-2');
+                    link.href = href;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                }
+                for (const [key, label] of [['official_product_url', 'Visit Official Store'], ['official_offer_url', 'View Official Offer']]) {
+                    const officialHref = safeUrl(offer[key] || '');
+                    if (officialHref) {
+                        const official = addText(body, 'a', label, 'btn btn-outline-secondary btn-sm align-self-start mt-2');
+                        official.href = officialHref;
+                        official.target = '_blank';
+                        official.rel = 'noopener noreferrer';
+                    }
+                }
+                card.append(body);
+                col.append(card);
+                grid.append(col);
+            }
+            if ((data.offers || []).length) results.append(grid);
+            status.textContent = data.message || ((data.offers || []).length ? `Offers from ${data.provider}` : 'No matching offers were found.');
+            if (providerInput && data.provider) providerInput.value = data.provider;
+        } catch (error) {
+            status.textContent = error.message || 'Product offer search is temporarily unavailable. Please try again later.';
+        } finally {
+            button.disabled = false;
+        }
+    });
+})();
 </script>
 
 <section id="features" class="features px-0 py-3">
@@ -103,6 +311,26 @@
             <h3>Personal Dashboard</h3>
             <p>Save your favorite products and manage all your tracked deals in one place.</p>
         </div>
+    </div>
+</section>
+<section class="features px-0 py-4" id="backup-product-search">
+    <div class="feature-card mx-auto" style="max-width: 760px;">
+        <h2 class="section-title h3 mb-2">Backup Product Search</h2>
+        <p class="text-center text-muted mb-4">Search for a product when you do not have a retailer product URL.</p>
+        <form class="search-box"
+              action="{{ url_for('search_products') }}"
+              method="POST"
+              onsubmit="const button = this.querySelector('button[type=submit]'); button.disabled = true; button.querySelector('.search-button-label').textContent = 'Searching…'; button.querySelector('.search-spinner').classList.remove('d-none');">
+            <input type="text" name="query"
+                   placeholder="Search for a product (e.g. iPhone 15, Galaxy S24)..."
+                   aria-label="Search for a product" required>
+            <button type="submit">
+                <span class="search-button-label">Search</span>
+                <span class="spinner-border spinner-border-sm ms-2 d-none search-spinner" role="status">
+                    <span class="visually-hidden">Searching...</span>
+                </span>
+            </button>
+        </form>
     </div>
 </section>
 {% endblock %}

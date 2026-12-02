@@ -560,3 +560,43 @@ def get_saved_price(price_id):
     finally:
         cursor.close()
         connection.close()
+
+
+def save_product_without_price(*, product_name, image_url=None, brand=None):
+    """Save a catalog product when no retailer offer or price is available."""
+    product_name = _validate_product_name(product_name)
+    brand = str(brand).strip()[:100] if brand else None
+    if image_url and len(str(image_url)) > 500:
+        image_url = None
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            """SELECT product_id FROM products
+               WHERE LOWER(product_name) = LOWER(%s)
+                 AND LOWER(COALESCE(brand, '')) = LOWER(%s) LIMIT 1""",
+            (product_name, brand or ""),
+        )
+        existing = cursor.fetchone()
+        if existing:
+            cursor.execute(
+                """UPDATE products SET image_url = COALESCE(%s, image_url),
+                   brand = COALESCE(%s, brand)
+                   WHERE product_id = %s""",
+                (image_url, brand, existing["product_id"]),
+            )
+            product_id = existing["product_id"]
+        else:
+            cursor.execute(
+                "INSERT INTO products (product_name, brand, image_url) VALUES (%s, %s, %s)",
+                (product_name, brand, image_url),
+            )
+            product_id = cursor.lastrowid
+        connection.commit()
+        return {"product_id": product_id, "duplicate": bool(existing)}
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()

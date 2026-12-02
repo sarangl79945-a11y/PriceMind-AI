@@ -2,6 +2,7 @@
 import os
 import re
 import time
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import wraps
 from threading import Lock
@@ -10,6 +11,7 @@ from dotenv import load_dotenv
 from flask import (
     Flask,
     flash,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -20,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from database import get_db_connection
 from services.datablue_service import DataBlueService
+from services.google_search_service import GoogleSearchConfigurationError, GoogleSearchError, GoogleSearchService
 from services.manual_price_service import (
     ManualPriceError,
     fetch_product_details,
@@ -29,7 +32,9 @@ from services.manual_price_service import (
     parse_price,
     retailer_for_url,
     save_product_price,
+    save_product_without_price,
 )
+from services.product_offer_service import find_product_offers
 
 load_dotenv()
 
@@ -37,14 +42,16 @@ app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-key-change-me")
 
 LIVE_SEARCH_CACHE_TTL = 60
+logger = logging.getLogger(__name__)
 _live_search_cache = {}
 _live_search_cache_lock = Lock()
 
 
-def get_live_products(search_query):
-    """Get live retailer results concurrently, caching them for 60 seconds."""
+def get_live_products(search_query, force_datablue=False):
+    """Search Google first and use DataBlue only if Google has no usable results."""
 
     cache_key = " ".join(search_query.casefold().split())
+    cache_key = f"{cache_key}|datablue" if force_datablue else cache_key
     now = time.monotonic()
 
     with _live_search_cache_lock:
@@ -53,24 +60,46 @@ def get_live_products(search_query):
             return [dict(product) for product in cached[1]]
         _live_search_cache.pop(cache_key, None)
 
-    data_blue = DataBlueService()
-    retailer_searches = (
-        data_blue.search_amazon,
-        data_blue.search_flipkart,
-        data_blue.search_ajio,
-    )
-    live_products = []
+    if force_datablue:
+        live_products, provider = [], None
+    else:
+        try:
+            live_products = GoogleSearchService().search_products(search_query)
+            provider = "Google Search" if live_products else None
+        except GoogleSearchConfigurationError as error:
+            logger.error("Google Search configuration issue: %s", error)
+            live_products, provider = [], None
+        except GoogleSearchError as error:
+            logger.warning("Google Search unavailable: %s", error)
+            live_products, provider = [], None
+        except Exception:
+            logger.exception("Unexpected Google Search failure")
+            live_products, provider = [], None
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        futures = [
-            executor.submit(search, search_query, limit=5)
-            for search in retailer_searches
-        ]
-        for future in as_completed(futures):
-            try:
-                live_products.extend(future.result())
-            except Exception:
-                print("A live retailer search failed; continuing with other results.")
+    if not live_products:
+        logger.info("Google Search had no usable results; attempting DataBlue backup.")
+        data_blue = DataBlueService()
+        retailer_searches = (data_blue.search_amazon, data_blue.search_flipkart, data_blue.search_ajio)
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            futures = [executor.submit(search, search_query, limit=5) for search in retailer_searches]
+            for future in as_completed(futures):
+                try:
+                    live_products.extend(future.result())
+                except Exception:
+                    logger.exception("A DataBlue retailer search failed")
+        provider = "DataBlue Backup" if live_products else None
+    for product in live_products:
+        product["search_provider"] = provider
+    deduplicated = []
+    seen_products = set()
+    for product in live_products:
+        product_key = (product.get("product_url") or "").casefold().rstrip("/")
+        if not product_key:
+            product_key = " ".join((product.get("product_name") or "").casefold().split())
+        if product_key and product_key not in seen_products:
+            seen_products.add(product_key)
+            deduplicated.append(product)
+    live_products = deduplicated
 
     with _live_search_cache_lock:
         expired_keys = [
@@ -137,15 +166,18 @@ def search_products():
             products=[],
             search_query="",
             message="Please enter a product name.",
+            provider=None,
         )
+    if len(search_query) > 200:
+        return render_template("search_results.html", products=[], search_query="",
+                               message="Please keep your search under 200 characters.", provider=None)
 
     # -----------------------------------------------------
     # 1. Search existing products in MySQL
     # -----------------------------------------------------
-    connection = get_db_connection()
-    cursor = connection.cursor(dictionary=True)
-
     try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
         sql = """
             SELECT
                 p.product_id,
@@ -170,14 +202,20 @@ def search_products():
         cursor.execute(sql, ("%" + search_query + "%",))
         database_products = cursor.fetchall()
 
+    except Exception:
+        logger.exception("Database product lookup failed")
+        database_products = []
     finally:
-        cursor.close()
-        connection.close()
+        if "cursor" in locals():
+            cursor.close()
+        if "connection" in locals():
+            connection.close()
 
     # -----------------------------------------------------
     # 2. Search live Amazon, Flipkart, and AJIO products.
     # -----------------------------------------------------
     live_products = get_live_products(search_query)
+    provider = live_products[0].get("search_provider") if live_products else None
 
     # -----------------------------------------------------
     # 3. Filter irrelevant live product results
@@ -239,6 +277,21 @@ def search_products():
 
             relevant_products.append(product)
 
+    # A syntactically valid Google result can still be irrelevant to the user's
+    # query. In that case treat Google as having no usable results and retry
+    # against DataBlue before rendering the page.
+    if provider == "Google Search" and not relevant_products:
+        live_products = get_live_products(search_query, force_datablue=True)
+        provider = live_products[0].get("search_provider") if live_products else None
+        for product in live_products:
+            title_terms = re.findall(r"[a-z0-9]+", (product.get("product_name") or "").lower())
+            if phone_search and phone_accessory_terms.intersection(title_terms):
+                continue
+            if all(term in title_terms for term in query_terms):
+                product["product_id"] = None
+                product["category"] = product.get("category", "Product")
+                relevant_products.append(product)
+
     # -----------------------------------------------------
     # 4. Combine database and live retailer results
     # -----------------------------------------------------
@@ -260,19 +313,17 @@ def search_products():
     if products:
         message = (
             f"Found {len(products)} matching result(s) "
-            "from your database and live retailer search."
+            "from your database and product search."
         )
     else:
-        message = (
-            "No matching products found. "
-            "Try another product name."
-        )
+        message = "Product search is temporarily unavailable. Please try again later."
 
     return render_template(
         "search_results.html",
         products=products,
         search_query=search_query,
         message=message,
+        provider=provider,
     )
 
 
@@ -296,6 +347,19 @@ def _render_manual_products(pending=None, message=None):
     )
 
 
+def _provider_result_for_exact_url(product_url):
+    """Return provider metadata only when a search result matches this URL."""
+    try:
+        expected_url = normalize_product_url(product_url)
+        for product in get_live_products(product_url):
+            candidate_url = product.get("product_url")
+            if candidate_url and normalize_product_url(candidate_url) == expected_url:
+                return product
+    except Exception:
+        logger.info("Could not resolve metadata for the supplied product URL.")
+    return None
+
+
 @app.route("/manual-products", methods=["GET", "POST"])
 def manual_products():
     """Add a product URL, save a manual price, or refresh a saved offer."""
@@ -307,6 +371,8 @@ def manual_products():
 
     if action in {"add", "refresh"}:
         saved_offer = None
+        pending = None
+        image_url = None
         try:
             if action == "refresh":
                 price_id = int(request.form.get("price_id", ""))
@@ -318,20 +384,51 @@ def manual_products():
             else:
                 price_id = None
                 product_name = request.form.get("product_name", "").strip()
-                product_url = normalize_product_url(
-                    request.form.get("product_url", "")
-                )
-                if not product_name:
-                    raise ManualPriceError("Enter a product name.")
+                raw_product_url = request.form.get("product_url", "").strip()
+                raw_image_url = request.form.get("image_url", "").strip()
+                product_url = normalize_product_url(raw_product_url) if raw_product_url else None
+                image_url = normalize_product_url(raw_image_url) if raw_image_url else None
+                if not product_url:
+                    if not product_name:
+                        raise ManualPriceError("Enter a product name or choose a search result.")
+                    saved = save_product_without_price(
+                        product_name=product_name,
+                        image_url=image_url,
+                        brand=request.form.get("brand", "").strip() or None,
+                    )
+                    flash(
+                        "Product added to your product list. Add a retailer URL and price later to compare offers.",
+                        "success",
+                    )
+                    return redirect(url_for("manual_products"))
 
-            details = fetch_product_details(product_url, product_name)
+                if not product_name:
+                    # Use structured metadata only from hosts explicitly enabled
+                    # by the existing safe product metadata service.
+                    try:
+                        details = fetch_product_details(product_url)
+                    except ManualPriceError:
+                        matched = _provider_result_for_exact_url(product_url)
+                        if not matched:
+                            raise
+                        product_name = matched.get("product_name", "")
+                        image_url = image_url or matched.get("image_url")
+                        raise ManualPriceError(
+                            "Product name and image were found. Enter the current price to save this retailer offer."
+                        )
+                    product_name = details["product_name"]
+                else:
+                    details = fetch_product_details(product_url, product_name)
+
+            if action == "refresh":
+                details = fetch_product_details(product_url, product_name)
             saved = save_product_price(
-                product_name=details["product_name"],
+                product_name=product_name or details["product_name"],
                 brand=details.get("brand") or (saved_offer or {}).get("brand"),
                 price=details["price"],
                 original_price=details.get("original_price"),
                 product_url=product_url,
-                image_url=details.get("image_url") or (saved_offer or {}).get("image_url"),
+                image_url=details.get("image_url") or image_url or (saved_offer or {}).get("image_url"),
                 store_name=details["store_name"],
                 price_source="automatic",
             )
@@ -363,9 +460,10 @@ def manual_products():
                     )
                     pending = {
                         "action": "manual_add",
-                        "product_name": request.form.get("product_name", "").strip(),
+                        "product_name": locals().get("product_name") or request.form.get("product_name", "").strip(),
                         "product_url": product_url,
                         "store_name": retailer_for_url(product_url),
+                        "image_url": locals().get("image_url") or request.form.get("image_url", "").strip(),
                     }
                 except ManualPriceError:
                     pending = None
@@ -399,8 +497,9 @@ def manual_products():
                     request.form.get("product_url", "")
                 )
                 store_name = retailer_for_url(product_url)
-                brand = None
-                image_url = None
+                brand = request.form.get("brand", "").strip() or None
+                raw_image_url = request.form.get("image_url", "").strip()
+                image_url = normalize_product_url(raw_image_url) if raw_image_url else None
 
             saved = save_product_price(
                 product_name=product_name,
@@ -452,6 +551,38 @@ def manual_products():
             )
 
     return _render_manual_products(message="Choose a valid product action.")
+
+
+@app.route("/api/product-search", methods=["POST"])
+def product_search_api():
+    """Return provider results as JSON for the Add Product picker."""
+    payload = request.get_json(silent=True) or request.form
+    query = str(payload.get("query", "")).strip()
+    if not query:
+        return jsonify({"error": "Enter a product name to search."}), 400
+    if len(query) > 200:
+        return jsonify({"error": "Search terms must be 200 characters or fewer."}), 400
+
+    results = get_live_products(query)
+    provider = results[0].get("search_provider") if results else None
+    return jsonify({"products": results, "provider": provider})
+
+
+@app.route("/api/find-offers", methods=["POST"])
+def find_product_offers_api():
+    payload = request.get_json(silent=True) or request.form
+    try:
+        result = find_product_offers(
+            str(payload.get("product_url", "")).strip(),
+            str(payload.get("product_name", "")).strip(),
+            str(payload.get("brand", "")).strip(),
+        )
+        return jsonify(result)
+    except ManualPriceError as error:
+        return jsonify({"error": str(error)}), 400
+    except Exception:
+        logger.exception("Product offer search failed")
+        return jsonify({"error": "Product offer search is temporarily unavailable. Please try again later."}), 503
 
 
 # =========================================================
