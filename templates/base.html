@@ -27,6 +27,9 @@
                     <li class="nav-item">
                         <a class="nav-link" href="{{ url_for('home') }}#features">Features</a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{{ url_for('telegram_offers') }}">Telegram Offers</a>
+                    </li>
                     {% if session.get('user_id') %}
                         <li class="nav-item">
                             <a class="nav-link" href="{{ url_for('dashboard') }}">Dashboard</a>

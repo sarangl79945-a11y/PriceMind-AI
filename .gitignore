@@ -7,9 +7,14 @@ __pycache__/
 # Environment variables and passwords
 .env
 
+# Telegram authentication session (contains private login data)
+telegram_offer_session.session
+telegram_offer_session.session-journal
+
 # Database files
 *.db
 *.sqlite3
+backups/
 
 # VS Code settings
 .vscode/

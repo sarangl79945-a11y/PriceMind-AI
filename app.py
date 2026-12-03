@@ -3,6 +3,8 @@ import os
 import re
 import time
 import logging
+import json
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import wraps
 from threading import Lock
@@ -140,6 +142,62 @@ def login_required(view):
 @app.route("/")
 def home():
     return render_template("home.html")
+
+
+def _safe_external_url(value):
+    """Allow only absolute HTTP(S) URLs for Telegram supplied links."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+            return value.strip()
+    except ValueError:
+        pass
+    return None
+
+
+@app.route("/telegram-offers", methods=["GET"])
+def telegram_offers():
+    """Show only Telegram offers already stored in MySQL."""
+    offers = []
+    message = None
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """SELECT product_name, price, original_price, retailer_name,
+                      product_url, additional_retailer_urls, message_date,
+                      image_available, offer_type, original_message
+               FROM telegram_offers
+               ORDER BY message_date DESC, telegram_message_id DESC, offer_index ASC"""
+        )
+        for offer in cursor.fetchall():
+            offer["product_url"] = _safe_external_url(offer.get("product_url"))
+            try:
+                additional = offer.get("additional_retailer_urls") or []
+                if isinstance(additional, str):
+                    additional = json.loads(additional)
+                if not isinstance(additional, list):
+                    additional = []
+            except (TypeError, ValueError, json.JSONDecodeError):
+                additional = []
+            offer["additional_retailer_urls"] = [
+                safe_url for value in additional
+                if (safe_url := _safe_external_url(value))
+            ]
+            offers.append(offer)
+    except Exception:
+        logger.exception("Could not load saved Telegram offers")
+        message = "Saved Telegram offers are temporarily unavailable. Please try again later."
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if connection is not None:
+            connection.close()
+    return render_template("telegram_offers.html", offers=offers, message=message)
 
 
 # =========================================================
