@@ -4,7 +4,12 @@ import asyncio
 import getpass
 import os
 import re
+import sys
 from pathlib import Path
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
 
 from dotenv import load_dotenv
 from telethon import TelegramClient
@@ -24,7 +29,6 @@ from services.telegram_offer_parser import parse_messages
 from services.telegram_offer_storage import save_message_offers
 
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
 SESSION_PATH = PROJECT_DIR / "telegram_offer_session"
 CHANNEL = "@lootscanner"
 
