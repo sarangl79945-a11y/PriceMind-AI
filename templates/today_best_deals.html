@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}Today's Best Deals | PriceMind AI{% endblock %}
+
+{% block content %}
+<section class="mb-4">
+    <h1 class="h2 fw-bold">Today's Best Deals</h1>
+    <p class="text-muted">Handpicked product deals, compared across retailers.</p>
+</section>
+
+{% if message %}
+<div class="alert alert-warning" role="status">{{ message }}</div>
+{% elif not offers %}
+<div class="card shadow-sm"><div class="card-body text-center py-5">
+    <h2 class="h5">No deals available yet</h2>
+    <p class="text-muted mb-0">Check back soon for new offers.</p>
+</div></div>
+{% else %}
+<div class="row row-cols-1 row-cols-sm-2 row-cols-lg-3 row-cols-xl-4 g-4">
+    {% for offer in offers %}
+    <div class="col">
+        <article class="card deal-card h-100 shadow-sm">
+            <div class="card-body d-flex flex-column">
+                {% if offer.product_name %}
+                <h2 class="h5">{{ offer.product_name }}</h2>
+                <p class="text-muted">{{ offer.description }}</p>
+                {% elif offer.offer_type == 'general_discount' %}
+                <h2 class="h5">General discount offer</h2>
+                <p class="text-muted">{{ offer.offer_details }}</p>
+                {% else %}
+                <h2 class="h5">Offer details</h2>
+                <p class="text-muted">Product details are not available.</p>
+                {% endif %}
+
+                {% if offer.retailer_name %}<p class="small mb-2"><span class="fw-semibold">Retailer:</span> {{ offer.retailer_name }}</p>{% endif %}
+                {% if offer.price is not none %}<p class="h4 text-primary fw-bold mb-1">Offer price: &#8377;{{ offer.price }}</p>{% endif %}
+                {% if offer.original_price is not none %}<p class="small text-muted mb-1">Original price: &#8377;{{ offer.original_price }}</p>{% endif %}
+                {% if offer.discount_percentage is not none %}<p class="small text-success fw-semibold">{{ offer.discount_percentage }}% off</p>{% endif %}
+
+                <div class="mt-auto d-flex flex-wrap gap-2 pt-3">
+                    {% if offer.product_url %}<a class="btn btn-primary btn-sm" href="{{ offer.product_url }}" target="_blank" rel="noopener noreferrer">View Deal</a>{% endif %}
+                    {% if offer.additional_retailer_urls %}
+                    <a class="btn btn-outline-primary btn-sm" href="#retailer-options-{{ loop.index }}">Compare Retailers</a>
+                    {% endif %}
+                </div>
+                {% if offer.additional_retailer_urls %}
+                <ul class="list-unstyled small mt-3 mb-0" id="retailer-options-{{ loop.index }}" aria-label="Additional retailer links">
+                    {% for url in offer.additional_retailer_urls %}
+                    <li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">Retailer {{ loop.index + 1 }}</a></li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+            </div>
+        </article>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

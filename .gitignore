@@ -1,8 +1,20 @@
 
 # Python virtual environment
 venv/
+.venv/
+env/
+ENV/
 __pycache__/
 *.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
 
 # Environment variables and passwords
 .env
@@ -15,6 +27,7 @@ telegram_offer_session.session-journal
 *.db
 *.sqlite3
 backups/
+static/uploads/offers/*
 
 # VS Code settings
 .vscode/

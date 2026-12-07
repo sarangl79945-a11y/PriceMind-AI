@@ -365,8 +365,8 @@ def save_product_price(
     price = parse_price(price)
     original_price = parse_price(original_price, required=False)
     store_name = (store_name or retailer_for_url(product_url)).strip()[:100]
-    if price_source not in {"manual", "automatic"}:
-        raise ManualPriceError("Price source must be manual or automatic.")
+    if price_source not in {"manual", "automatic", "google_search", "datablue"}:
+        raise ManualPriceError("Price source is not supported.")
 
     parsed = urlsplit(product_url)
     website_url = f"{parsed.scheme}://{parsed.netloc}/"[:255]
@@ -383,7 +383,7 @@ def save_product_price(
         # An existing URL is updated, never inserted as a duplicate offer.
         cursor.execute(
             """
-            SELECT price_id, product_id, store_id
+            SELECT price_id, product_id, store_id, price
             FROM product_prices
             WHERE product_url = %s
             LIMIT 1
@@ -392,11 +392,14 @@ def save_product_price(
             (product_url,),
         )
         existing_offer = cursor.fetchone()
+        previous_price = None
 
         if existing_offer:
             price_id = existing_offer["price_id"]
             product_id = existing_offer["product_id"]
             store_id = existing_offer["store_id"]
+            if existing_offer.get("price") is not None:
+                previous_price = Decimal(str(existing_offer["price"]))
             cursor.execute(
                 """
                 UPDATE products
@@ -465,7 +468,7 @@ def save_product_price(
             # Keep one current offer for a product at a given retailer.
             cursor.execute(
                 """
-                SELECT price_id FROM product_prices
+                SELECT price_id, price FROM product_prices
                 WHERE product_id = %s AND store_id = %s
                 LIMIT 1 FOR UPDATE
                 """,
@@ -474,6 +477,8 @@ def save_product_price(
             same_retailer_offer = cursor.fetchone()
             if same_retailer_offer:
                 price_id = same_retailer_offer["price_id"]
+                if same_retailer_offer.get("price") is not None:
+                    previous_price = Decimal(str(same_retailer_offer["price"]))
                 cursor.execute(
                     """
                     UPDATE product_prices
@@ -498,13 +503,14 @@ def save_product_price(
                 )
                 price_id = cursor.lastrowid
 
-        cursor.execute(
-            """
-            INSERT INTO price_history (product_id, store_id, price)
-            VALUES (%s, %s, %s)
-            """,
-            (product_id, store_id, str(price)),
-        )
+        if previous_price is None or previous_price != price:
+            cursor.execute(
+                """
+                INSERT INTO price_history (product_id, store_id, price, tracking_source)
+                VALUES (%s, %s, %s, 'manual')
+                """,
+                (product_id, store_id, str(price)),
+            )
         connection.commit()
         return {"price_id": price_id, "product_id": product_id,
                 "duplicate_url": bool(existing_offer)}

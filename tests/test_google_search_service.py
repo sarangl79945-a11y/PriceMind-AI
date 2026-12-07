@@ -1,6 +1,9 @@
+import os
 import unittest
 from unittest.mock import patch
 import requests
+
+os.environ["SECRET_KEY"] = "test-only-pricemind-secret-key"
 
 import app as application
 from services.google_search_service import GoogleSearchConfigurationError, GoogleSearchError, GoogleSearchService

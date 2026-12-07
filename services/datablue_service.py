@@ -38,7 +38,7 @@ class DataBlueService:
     # Amazon search
     # ---------------------------------------------------------
     def search_amazon(
-        self, keyword: str, limit: int = 5
+        self, keyword: str, limit: int = 5, *, raise_on_error: bool = False
     ) -> List[Dict]:
 
         if not self.client or not keyword.strip():
@@ -62,13 +62,15 @@ class DataBlueService:
 
         except Exception:
             logger.error("DataBlue Amazon search failed")
+            if raise_on_error:
+                raise
             return []
 
     # ---------------------------------------------------------
     # Flipkart search
     # ---------------------------------------------------------
     def search_flipkart(
-        self, keyword: str, limit: int = 5
+        self, keyword: str, limit: int = 5, *, raise_on_error: bool = False
     ) -> List[Dict]:
 
         if not self.client or not keyword.strip():
@@ -91,13 +93,15 @@ class DataBlueService:
 
         except Exception:
             logger.error("DataBlue Flipkart search failed")
+            if raise_on_error:
+                raise
             return []
 
     # ---------------------------------------------------------
     # AJIO search
     # ---------------------------------------------------------
     def search_ajio(
-        self, keyword: str, limit: int = 5
+        self, keyword: str, limit: int = 5, *, raise_on_error: bool = False
     ) -> List[Dict]:
 
         if not self.client or not keyword.strip():
@@ -119,6 +123,8 @@ class DataBlueService:
         except Exception:
             # Keep API error details out of the page and logs; fail softly.
             logger.error("DataBlue AJIO search failed; continuing without AJIO results.")
+            if raise_on_error:
+                raise
             return []
 
     # ---------------------------------------------------------
@@ -200,6 +206,7 @@ class DataBlueService:
             "currency": product.get("currency", "INR"),
             "product_url": product.get("url"),
             "image_url": product.get("image_url"),
+            "availability": product.get("availability"),
             "source_provider": "DataBlue",
             "last_updated": None,
         }

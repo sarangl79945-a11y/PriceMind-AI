@@ -1,0 +1,53 @@
+services:
+  - type: web
+    name: pricemind-ai
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    envVars:
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: GOOGLE_SEARCH_ENGINE_ID
+        sync: false
+      - key: DATABLUE_API_KEY
+        sync: false
+      - key: FLASK_DEBUG
+        value: "0"
+
+  - type: cron
+    name: pricemind-ai-price-history
+    runtime: python
+    plan: starter
+    schedule: "5 0 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python run_daily_price_pipeline.py
+    envVars:
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        sync: false
+      - key: DATABLUE_API_KEY
+        sync: false
+      - key: PRICE_COLLECTION_TIMEZONE
+        value: UTC
+      - key: PRICE_COLLECTION_RETRIES
+        value: "2"

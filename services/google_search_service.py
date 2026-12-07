@@ -100,6 +100,8 @@ class GoogleSearchService:
                 "original_price": _money(product_meta.get("highPrice") or offer_meta.get("highPrice")),
                 "product_url": link, "image_url": image_url,
                 "price_is_structured": bool(product_meta.get("price") or offer_meta.get("price")),
+                "availability": offer_meta.get("availability") or product_meta.get("availability"),
+                "price_display_text": snippet,
                 "source_provider": "Google Search", "search_provider": "Google Search",
                 "official_product_url": None, "official_offer_url": None,
                 "last_updated": None,

@@ -1,6 +1,9 @@
 import json
+import os
 import unittest
 from unittest.mock import MagicMock, patch
+
+os.environ["SECRET_KEY"] = "test-only-pricemind-secret-key"
 
 import app as application
 import migrate_manual_prices
@@ -108,6 +111,11 @@ class ManualPriceServiceTests(unittest.TestCase):
         sql_statements = [call.args[0] for call in cursor.execute.call_args_list]
         self.assertFalse(any("INSERT INTO products" in sql for sql in sql_statements))
         self.assertFalse(any("INSERT INTO product_prices" in sql for sql in sql_statements))
+        history_insert = next(
+            sql for sql in sql_statements if "INSERT INTO price_history" in sql
+        )
+        self.assertIn("tracking_source", history_insert)
+        self.assertIn("'manual'", history_insert)
         connection.commit.assert_called_once()
 
 

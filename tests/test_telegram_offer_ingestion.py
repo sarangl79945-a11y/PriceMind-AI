@@ -21,7 +21,7 @@ TEST_SCHEMA = """CREATE TABLE telegram_offers (
  product_name TEXT, price NUMERIC, original_price NUMERIC,
  retailer_name TEXT, product_url TEXT, additional_retailer_urls TEXT NOT NULL,
  original_message TEXT NOT NULL, message_date TEXT, image_available INTEGER,
- offer_type TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+ offer_type TEXT, image_url TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
  updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
  UNIQUE(telegram_message_id, offer_index))"""
 
@@ -55,6 +55,19 @@ class TelegramOfferIngestionTests(unittest.TestCase):
         ingest_messages(self.db, self.messages)
         count = self.db.execute("SELECT COUNT(*) FROM telegram_offers").fetchone()[0]
         self.assertEqual(count, 4)
+
+    def test_message_level_image_is_not_assigned_to_multiple_product_cards(self):
+        message = FakeTelegramMessage(
+            120, "Camera Rs. 100 https://amazon.in/camera\nHeadphones Rs. 50 https://flipkart.com/headphones",
+            photo=True,
+        )
+        message.image_url = "uploads/offers/" + "a" * 64 + ".jpg"
+        offers = ingest_messages(self.db, [message])
+        self.assertEqual(len(offers), 2)
+        saved_paths = self.db.execute(
+            "SELECT image_url FROM telegram_offers WHERE telegram_message_id = 120"
+        ).fetchall()
+        self.assertEqual(saved_paths, [(None,), (None,)])
 
 
 if __name__ == "__main__":

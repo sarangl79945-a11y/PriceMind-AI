@@ -1,0 +1,298 @@
+{% extends "base.html" %}
+
+{% block title %}{{ product.product_name }} | PriceMind AI{% endblock %}
+
+{% block content %}
+<section class="product-dashboard container py-4 py-lg-5" aria-label="Product shopping dashboard">
+    <a href="{{ back_url or url_for('home') }}" class="btn btn-outline-secondary mb-4">
+        <span aria-hidden="true">←</span> Back to Search Results
+    </a>
+
+    <section class="product-overview card border-0 shadow-sm mb-4" aria-labelledby="product-title">
+        <div class="card-body p-4 p-lg-5">
+            <div class="row align-items-center g-4">
+                {% if product.image_url %}
+                <div class="col-12 col-md-4 col-lg-3 text-center">
+                    <img src="{{ product.image_url }}" alt="{{ product.product_name }}"
+                         class="product-overview-image img-fluid" loading="lazy">
+                </div>
+                {% endif %}
+                <div class="col">
+                    <p class="text-uppercase text-primary small fw-semibold mb-2">Product intelligence</p>
+                    <h1 class="display-6 fw-bold mb-3" id="product-title">{{ product.product_name }}</h1>
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        {% if product.brand %}<span class="badge text-bg-light border">Brand: {{ product.brand }}</span>{% endif %}
+                        {% if product.category %}<span class="badge text-bg-light border">Category: {{ product.category }}</span>{% endif %}
+                        {% if is_live %}<span class="badge text-bg-info">Temporary live listing</span>{% endif %}
+                    </div>
+                    {% if is_live %}
+                    <p class="text-muted mb-0">This provider result is temporary and has not been saved to your PriceMind product list.</p>
+                    {% endif %}
+                </div>
+                <div class="col-12 col-lg-3">
+                    <div class="lowest-price-card rounded-3 p-3 p-lg-4">
+                        <p class="small text-uppercase fw-semibold mb-1">Lowest available price</p>
+                        {% if lowest_offer %}
+                        <p class="h3 fw-bold mb-1">₹{{ "%.2f"|format(lowest_offer.price) }}</p>
+                        <p class="mb-0">{{ lowest_offer.store_name }}</p>
+                        {% else %}
+                        <p class="h5 mb-0">No valid current price recorded</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="comparison-title">
+        <div class="card-body p-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3">
+                <div>
+                    <p class="text-uppercase text-primary small fw-semibold mb-1">Shop around</p>
+                    <h2 class="h3 mb-0" id="comparison-title">Retailer price comparison</h2>
+                </div>
+                <span class="small text-muted">{{ offers|length }} retailer listing(s)</span>
+            </div>
+
+            {% if offers %}
+            <div class="table-responsive">
+                <table class="table align-middle retailer-comparison-table mb-0">
+                    <thead>
+                        <tr>
+                            <th scope="col">Retailer</th>
+                            <th scope="col">Current price</th>
+                            <th scope="col">Original price</th>
+                            <th scope="col">Discount</th>
+                            <th scope="col">Last updated</th>
+                            <th scope="col"><span class="visually-hidden">Purchase</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for offer in offers %}
+                        <tr>
+                            <th scope="row">
+                                {{ offer.store_name or "Retailer not recorded" }}
+                                {% if offer.is_lowest %}
+                                <span class="badge text-bg-success ms-1">Lowest</span>
+                                {% endif %}
+                            </th>
+                            <td class="fw-semibold">
+                                {% if offer.price is not none %}₹{{ "%.2f"|format(offer.price) }}{% else %}<span class="text-muted">Not recorded</span>{% endif %}
+                            </td>
+                            <td>
+                                {% if offer.original_price is not none %}₹{{ "%.2f"|format(offer.original_price) }}{% else %}<span class="text-muted">—</span>{% endif %}
+                            </td>
+                            <td>
+                                {% if offer.discount_percentage is not none %}
+                                <span class="text-success fw-semibold">{{ "%.1f"|format(offer.discount_percentage) }}% off</span>
+                                {% else %}<span class="text-muted">—</span>{% endif %}
+                            </td>
+                            <td>
+                                {% if offer.last_updated %}{{ offer.last_updated }}{% else %}<span class="text-muted">Not recorded</span>{% endif %}
+                            </td>
+                            <td>
+                                {% if offer.purchase_url %}
+                                <a class="btn btn-primary btn-sm" href="{{ offer.purchase_url }}"
+                                   target="_blank" rel="noopener noreferrer">Buy at {{ offer.store_name }}</a>
+                                {% else %}<span class="small text-muted">Link unavailable</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="text-muted mb-0">No retailer price listings are available for this product.</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="history-title">
+        <div class="card-body p-4">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Price over time</p>
+            <h2 class="h3 mb-3" id="history-title">Price history</h2>
+            {% if is_live %}
+            <div class="alert alert-info mb-0" role="status">
+                Persistent price tracking is not yet available for temporary live listings. No historical observations are available for this result.
+            </div>
+            {% elif offers %}
+                {% for offer in offers %}
+                <article class="history-retailer-card border rounded-3 p-3 p-lg-4 mb-3" data-history-card>
+                    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+                        <div>
+                            <h3 class="h5 mb-1">{{ offer.store_name or "Retailer" }}</h3>
+                            <p class="small text-muted mb-0">{{ offer.history.observation_count }} recorded observation(s)</p>
+                        </div>
+                    {% if offer.history.trend %}
+                    {% set trend_class = "text-success" if offer.history.trend == "Decreasing" else ("text-danger" if offer.history.trend == "Increasing" else "text-secondary") %}
+                    <span class="badge bg-light border {{ trend_class }}">{{ offer.history.trend }}</span>
+                    {% endif %}
+                    </div>
+
+                    {% if offer.history.error %}
+                    <p class="text-muted mb-0">Price history is temporarily unavailable.</p>
+                    {% elif offer.history.observation_count %}
+                    {% if offer.history.observation_count < 2 %}
+                    <p class="small text-warning-emphasis">There is only one recorded observation, so a historical direction cannot yet be established.</p>
+                    {% endif %}
+                    <div class="row g-3 mb-3">
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Highest</span><strong>{% if offer.history.highest_price is not none %}₹{{ "%.2f"|format(offer.history.highest_price) }}{% else %}—{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Lowest</span><strong>{% if offer.history.lowest_price is not none %}₹{{ "%.2f"|format(offer.history.lowest_price) }}{% else %}—{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Average</span><strong>{% if offer.history.average_price is not none %}₹{{ "%.2f"|format(offer.history.average_price) }}{% else %}—{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Latest recorded</span><strong>{% if offer.history.current_price is not none %}₹{{ "%.2f"|format(offer.history.current_price) }}{% else %}—{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Previous recorded</span><strong>{% if offer.history.previous_price is not none %}₹{{ "%.2f"|format(offer.history.previous_price) }}{% else %}Insufficient data{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Recent price movement</span><strong>{% if offer.history.price_change is not none %}{% if offer.history.price_change > 0 %}+{% endif %}₹{{ "%.2f"|format(offer.history.price_change) }}{% else %}Insufficient data{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Recent percentage change</span><strong>{% if offer.history.price_change_percentage is not none %}{% if offer.history.price_change_percentage > 0 %}+{% endif %}{{ "%.2f"|format(offer.history.price_change_percentage) }}%{% else %}Insufficient data{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Price volatility (standard deviation)</span><strong>{% if offer.history.price_volatility is not none %}₹{{ "%.2f"|format(offer.history.price_volatility) }}{% else %}Insufficient data{% endif %}</strong></div></div>
+                        <div class="col-6 col-lg-3"><div class="history-stat"><span>Volatility relative to average</span><strong>{% if offer.history.price_volatility_percentage is not none %}{{ "%.2f"|format(offer.history.price_volatility_percentage) }}%{% else %}Insufficient data{% endif %}</strong></div></div>
+                    </div>
+                    <div class="history-source-summary small text-muted mb-3">
+                        <span class="fw-semibold">Observation sources:</span>
+                        Legacy {{ offer.history.get("source_counts", {}).get("legacy", 0) }},
+                        manual {{ offer.history.get("source_counts", {}).get("manual", 0) }},
+                        automatic {{ offer.history.get("source_counts", {}).get("automatic", 0) }}.
+                        <span class="ms-2 fw-semibold">Last collection:</span>
+                        {% if offer.history.last_collection_at %}{{ offer.history.last_collection_at }}{% else %}No automatic collection recorded{% endif %}
+                    </div>
+                    {% set quality = offer.history.get("data_quality", {}) %}
+                    {% if quality.get("invalid_observation_count", 0) or quality.get("duplicate_timestamp_count", 0) %}
+                    <p class="small text-warning-emphasis">
+                        Data quality: {{ quality.get("invalid_observation_count", 0) }} invalid observation(s) excluded;
+                        {{ quality.get("duplicate_timestamp_count", 0) }} duplicate timestamp(s) resolved using the latest stored record.
+                    </p>
+                    {% endif %}
+                    <section class="forecast-panel border rounded-3 p-3 mb-3" aria-label="Price forecasts for {{ offer.store_name }}">
+                        <h4 class="h6 mb-2">Future price estimates</h4>
+                        <p class="small text-muted">Forecasts are estimates based on this retailer's automatic price history, not guaranteed future prices.</p>
+                        <div class="row g-3">
+                            {% for horizon in [7, 30] %}
+                            {% set status = offer.forecasts.get(horizon, {}) %}
+                            <div class="col-12 col-md-6">
+                                <h5 class="small fw-semibold">{{ horizon }}-day estimate</h5>
+                                {% if status.get("available") %}
+                                {% set estimate = status.get("forecast", {}) %}
+                                <p class="mb-1"><strong>₹{{ "%.2f"|format(estimate.predicted_price) }}</strong>
+                                    <span class="text-muted">({{ estimate.prediction_interval_level }}% range: ₹{{ "%.2f"|format(estimate.lower_bound) }}–₹{{ "%.2f"|format(estimate.upper_bound) }})</span>
+                                </p>
+                                <p class="small text-muted mb-0">Generated {{ estimate.created_at }} using {{ estimate.model_name }} and {{ estimate.training_observation_count }} observations.</p>
+                                {% if horizon == 30 and estimate.training_observation_count < 120 %}
+                                <p class="small text-warning-emphasis mb-0">The minimum threshold is met; 120 or more observations are preferred for this horizon.</p>
+                                {% endif %}
+                                {% else %}
+                                <p class="small text-muted mb-0">Forecast unavailable — {{ status.get("reason", "No eligible forecast has been generated.") }}</p>
+                                {% endif %}
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </section>
+                    <div class="price-history-visual" role="img" aria-label="Price history chart for {{ offer.store_name }}">
+                        <svg class="price-history-chart w-100" viewBox="0 0 600 220" preserveAspectRatio="none">
+                            <title>Recorded prices at {{ offer.store_name }}</title>
+                            <line x1="24" y1="24" x2="24" y2="190" stroke="#cbd5e1" />
+                            <line x1="24" y1="190" x2="584" y2="190" stroke="#cbd5e1" />
+                            <polyline class="price-history-line" points="" fill="none" stroke="#2563eb" stroke-width="3" />
+                            <g class="price-history-points" fill="#2563eb"></g>
+                        </svg>
+                    </div>
+                    <details class="mt-3">
+                        <summary class="small fw-semibold">View recorded prices and dates</summary>
+                        <ol class="history-observations small text-muted mt-2 mb-0">
+                            {% for observation in offer.history.observations %}
+                            <li data-price="{{ observation.price }}" data-recorded-at="{{ observation.recorded_at }}" data-tracking-source="{{ observation.get("tracking_source", "legacy") }}">
+                                <span class="badge bg-light text-secondary border">{{ observation.get("tracking_source", "legacy")|title }}</span>
+                                {{ observation.recorded_at }} — ₹{{ "%.2f"|format(observation.price) }}
+                            </li>
+                            {% endfor %}
+                        </ol>
+                    </details>
+                    <div class="row g-3 mt-2">
+                        <div class="col-12 col-lg-6">
+                            <h4 class="h6">Weekly summaries</h4>
+                            {% if offer.history.weekly_trends %}
+                            <div class="table-responsive"><table class="table table-sm mb-0">
+                                <thead><tr><th scope="col">Week</th><th scope="col">Observations</th><th scope="col">Movement</th><th scope="col">Trend</th></tr></thead>
+                                <tbody>{% for period in offer.history.weekly_trends %}<tr><th scope="row">{{ period.period }}</th><td>{{ period.observation_count }}</td><td>{% if period.price_change is not none %}₹{{ "%.2f"|format(period.price_change) }}{% else %}Insufficient data{% endif %}</td><td>{{ period.trend }}</td></tr>{% endfor %}</tbody>
+                            </table></div>
+                            {% else %}<p class="small text-muted mb-0">Weekly trends need observations from at least two different weeks.</p>{% endif %}
+                        </div>
+                        <div class="col-12 col-lg-6">
+                            <h4 class="h6">Monthly summaries</h4>
+                            {% if offer.history.monthly_trends %}
+                            <div class="table-responsive"><table class="table table-sm mb-0">
+                                <thead><tr><th scope="col">Month</th><th scope="col">Observations</th><th scope="col">Movement</th><th scope="col">Trend</th></tr></thead>
+                                <tbody>{% for period in offer.history.monthly_trends %}<tr><th scope="row">{{ period.period }}</th><td>{{ period.observation_count }}</td><td>{% if period.price_change is not none %}₹{{ "%.2f"|format(period.price_change) }}{% else %}Insufficient data{% endif %}</td><td>{{ period.trend }}</td></tr>{% endfor %}</tbody>
+                            </table></div>
+                            {% else %}<p class="small text-muted mb-0">Monthly trends need observations from at least two different months.</p>{% endif %}
+                        </div>
+                    </div>
+                    {% else %}
+                    <p class="text-muted mb-0">Not enough recorded observations to show a price history for this retailer.</p>
+                    {% endif %}
+                </article>
+                {% endfor %}
+            {% else %}
+            <p class="text-muted mb-0">No retailer history is available for this product.</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="offers-title">
+        <div class="card-body p-4">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Matched promotions</p>
+            <h2 class="h3 mb-2" id="offers-title">Offers and deals</h2>
+            <p class="text-muted mb-0">No reliably matched offers are available for this product. Offers will appear here when a confirmed product match and trustworthy price source are available.</p>
+        </div>
+    </section>
+
+    <section class="dashboard-section forecast-status card border-0 shadow-sm mb-4" aria-labelledby="forecast-title">
+        <div class="card-body p-4">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Forecast status</p>
+            <h2 class="h3 mb-2" id="forecast-title">Price forecast</h2>
+            {% if is_live %}
+            <p class="text-muted mb-0">A forecast is unavailable because this temporary listing has no persistent price history.</p>
+            {% else %}
+            <p class="text-muted mb-0">A forecast is not available yet. Additional regular historical observations are needed before PriceMind can assess forecast availability. No prediction or buy/wait recommendation is being shown.</p>
+            {% endif %}
+        </div>
+    </section>
+</section>
+
+{% if offers and not is_live %}
+<script>
+(() => {
+    const svgNS = "http://www.w3.org/2000/svg";
+    document.querySelectorAll("[data-history-card]").forEach((card) => {
+        const chart = card.querySelector(".price-history-chart");
+        const observations = Array.from(card.querySelectorAll(".history-observations li"), (item) => ({
+            price: Number(item.dataset.price),
+            recordedAt: item.dataset.recordedAt,
+        })).filter((item) => Number.isFinite(item.price));
+        if (!chart || !observations.length) return;
+
+        const min = Math.min(...observations.map((item) => item.price));
+        const max = Math.max(...observations.map((item) => item.price));
+        const spread = max - min;
+        const points = observations.map((item, index) => {
+            const x = observations.length === 1 ? 304 : 30 + index * (548 / (observations.length - 1));
+            const y = spread === 0 ? 107 : 184 - ((item.price - min) / spread) * 150;
+            return { ...item, x, y, index };
+        });
+        chart.querySelector(".price-history-line").setAttribute(
+            "points", points.map((point) => `${point.x},${point.y}`).join(" ")
+        );
+        const group = chart.querySelector(".price-history-points");
+        points.forEach((point) => {
+            const circle = document.createElementNS(svgNS, "circle");
+            circle.setAttribute("cx", point.x);
+            circle.setAttribute("cy", point.y);
+            circle.setAttribute("r", "5");
+            const title = document.createElementNS(svgNS, "title");
+            title.textContent = `${point.recordedAt}: ₹${point.price.toFixed(2)}`;
+            circle.appendChild(title);
+            group.appendChild(circle);
+        });
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

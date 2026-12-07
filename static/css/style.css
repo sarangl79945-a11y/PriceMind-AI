@@ -87,6 +87,111 @@ body {
     box-shadow: 0 5px 20px rgba(0, 0, 0, 0.04);
 }
 
+.product-result-card {
+    display: flex;
+    flex-direction: column;
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition: box-shadow 160ms ease, transform 160ms ease;
+}
+
+.product-result-card:hover {
+    color: inherit;
+    text-decoration: none;
+    box-shadow: 0 8px 26px rgba(15, 23, 42, 0.14);
+    transform: translateY(-2px);
+}
+
+.product-result-card:focus-visible {
+    outline: 3px solid #2563eb;
+    outline-offset: 3px;
+}
+
+.product-dashboard {
+    max-width: 1240px;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+.product-overview-image {
+    max-height: 280px;
+    width: 100%;
+    object-fit: contain;
+}
+
+.lowest-price-card {
+    background: linear-gradient(145deg, #eff6ff, #f0fdf4);
+    border: 1px solid #dbeafe;
+}
+
+.lowest-price-card .h3 {
+    color: #166534;
+}
+
+.dashboard-section .card-body {
+    min-width: 0;
+}
+
+.retailer-comparison-table th,
+.retailer-comparison-table td {
+    white-space: nowrap;
+}
+
+.history-retailer-card {
+    border-color: #e2e8f0 !important;
+    background: #fcfdff;
+}
+
+.history-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    height: 100%;
+    padding: 0.85rem;
+    border-radius: 0.75rem;
+    background: #f8fafc;
+}
+
+.history-stat span {
+    color: #64748b;
+    font-size: 0.8rem;
+}
+
+.history-stat strong {
+    color: #0f172a;
+}
+
+.price-history-visual {
+    overflow: hidden;
+    border-radius: 0.75rem;
+    background: linear-gradient(180deg, #fff, #f8fafc);
+}
+
+.price-history-chart {
+    display: block;
+    min-height: 150px;
+}
+
+.forecast-status {
+    border-left: 4px solid #94a3b8 !important;
+}
+
+@media (max-width: 767.98px) {
+    .product-dashboard {
+        padding-left: 0.75rem !important;
+        padding-right: 0.75rem !important;
+    }
+
+    .retailer-comparison-table {
+        font-size: 0.9rem;
+    }
+
+    .dashboard-section .card-body {
+        padding: 1.1rem !important;
+    }
+}
+
 .feature-card .icon {
     font-size: 35px;
     margin-bottom: 18px;
