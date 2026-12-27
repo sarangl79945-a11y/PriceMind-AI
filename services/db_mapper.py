@@ -32,6 +32,7 @@ class MappedProduct:
     price: Decimal
     product_url: str | None
     image_url: str | None
+    original_price: Decimal | None = None
 
     def as_dict(self) -> Dict[str, object]:
         """Return a plain ``dict`` – useful for building INSERT statements later."""
@@ -40,6 +41,7 @@ class MappedProduct:
             "product_name": self.product_name,
             "brand": self.brand,
             "price": self.price,
+            "original_price": self.original_price,
             "product_url": self.product_url,
             "image_url": self.image_url,
         }
@@ -63,8 +65,8 @@ def _validate_price(value) -> Decimal:
     # Decimal can represent infinities and NaN; reject them.
     if not price.is_finite():
         raise ValueError("Price must be a finite number")
-    if price < 0:
-        raise ValueError("Price must be non‑negative")
+    if price <= 0:
+        raise ValueError("Price must be positive")
     # Ensure two decimal places for MySQL compatibility.
     return price.quantize(Decimal('0.01'))
 
@@ -133,6 +135,12 @@ def map_normalized_result(result: Dict[str, object]) -> MappedProduct:
         raise ValueError("Price field is missing")
     price = _validate_price(result["price"])  # may raise ValueError
 
+    original_price = None
+    if result.get("original_price") is not None:
+        original_price = _validate_price(result["original_price"])
+        if original_price <= price:
+            original_price = None
+
     # ----- URLs (optional) -------------------------------------------------
     product_url = result.get("product_url")
     if product_url is not None:
@@ -147,6 +155,7 @@ def map_normalized_result(result: Dict[str, object]) -> MappedProduct:
         product_name=product_name,
         brand=brand,
         price=price,
+        original_price=original_price,
         product_url=product_url,
         image_url=image_url,
     )

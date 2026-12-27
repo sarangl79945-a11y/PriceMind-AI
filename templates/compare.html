@@ -1,0 +1,407 @@
+{% extends "base.html" %}
+{% block title %}AI Product Comparison – PriceMind AI{% endblock %}
+
+{% block content %}
+<div class="row mb-4">
+    <div class="col-12">
+        <h2 class="fw-bold text-primary mb-1">⚖️ AI Product Comparison</h2>
+        <p class="text-muted">
+            Compare prices across retailers, analyze specifications side-by-side, evaluate historical trends, and get AI-powered Buy Now / Wait recommendations.
+        </p>
+    </div>
+</div>
+
+<!-- Search & Selection Bar -->
+<div class="card shadow-sm border-0 mb-4">
+    <div class="card-body p-4">
+        <h5 class="fw-bold mb-3">Select Products to Compare (2 to 4 products)</h5>
+        <div class="row g-3 align-items-center">
+            <div class="col-md-8">
+                <div class="input-group">
+                    <input type="text" id="productSearchInput" class="form-control" placeholder="Search products by name, brand, or category (e.g. iPhone, Samsung, Laptop)...">
+                    <button class="btn btn-outline-primary" type="button" id="searchBtn">Search</button>
+                </div>
+                <div id="searchResultsDropdown" class="list-group position-absolute shadow-sm w-100 mt-1" style="z-index: 1000; max-height: 250px; overflow-y: auto; display: none;"></div>
+            </div>
+            <div class="col-md-4 text-md-end">
+                <button type="button" class="btn btn-success fw-bold px-4" id="compareBtn" disabled>
+                    Compare Selected (<span id="selectedCount">0</span>/4)
+                </button>
+                <button type="button" class="btn btn-outline-secondary ms-2" id="clearAllBtn">Clear All</button>
+            </div>
+        </div>
+
+        <!-- Selected Products Tags -->
+        <div id="selectedProductsContainer" class="d-flex flex-wrap gap-2 mt-3">
+            <span class="text-muted small fst-italic">No products selected yet. Search above to add 2 to 4 products.</span>
+        </div>
+    </div>
+</div>
+
+<!-- Comparison Results Section (Hidden by default) -->
+<div id="comparisonResultsSection" style="display: none;">
+    
+    <!-- AI Recommendations Banner -->
+    <div class="card shadow-sm border-0 bg-light mb-4">
+        <div class="card-body p-4">
+            <h4 class="fw-bold text-primary mb-3">🤖 AI Recommendations & Insights</h4>
+            <div id="aiRecommendationsContainer" class="row g-3">
+                <!-- Dynamically populated -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Price Comparison Table -->
+    <div class="card shadow-sm border-0 mb-4">
+        <div class="card-body p-4">
+            <h4 class="fw-bold mb-3">💰 Current Price & Discount Comparison</h4>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0" id="priceComparisonTable">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Product / Retailer</th>
+                            <th>Current Price</th>
+                            <th>Original Price</th>
+                            <th>Discount</th>
+                            <th>Availability</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Dynamically populated -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Specifications Comparison Table -->
+    <div class="card shadow-sm border-0 mb-4" id="specsCard" style="display: none;">
+        <div class="card-body p-4">
+            <h4 class="fw-bold mb-3">🔍 Specification & Feature Comparison</h4>
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle mb-0" id="specsComparisonTable">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Specification</th>
+                            <!-- Dynamically populated headers -->
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Dynamically populated -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Forecast Comparison Section -->
+    <div class="card shadow-sm border-0 mb-4" id="forecastCard" style="display: none;">
+        <div class="card-body p-4">
+            <h4 class="fw-bold mb-3">📈 Future Price Predictions (7, 15, and 30 Days)</h4>
+            <p class="text-muted small">Based on historical time-series forecasting, market signals, and demand models.</p>
+            <div class="table-responsive">
+                <table class="table table-striped align-middle mb-0" id="forecastComparisonTable">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Horizon</th>
+                            <!-- Dynamically populated product columns -->
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Dynamically populated -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+<!-- Loading State Spinner -->
+<div id="loadingState" class="text-center py-5" style="display: none;">
+    <div class="spinner-border text-primary" role="status" style="width: 3rem; height: 3rem;">
+        <span class="visually-hidden">Loading...</span>
+    </div>
+    <p class="text-muted mt-3 fw-bold">Analyzing prices, specifications, and AI forecasts...</p>
+</div>
+
+<!-- Empty State -->
+<div id="emptyState" class="text-center py-5 text-muted">
+    <div class="display-4 mb-2">⚖️</div>
+    <h5>Select at least 2 products above and click "Compare Selected" to start.</h5>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const searchInput = document.getElementById('productSearchInput');
+    const searchBtn = document.getElementById('searchBtn');
+    const dropdown = document.getElementById('searchResultsDropdown');
+    const selectedContainer = document.getElementById('selectedProductsContainer');
+    const compareBtn = document.getElementById('compareBtn');
+    const clearAllBtn = document.getElementById('clearAllBtn');
+    const resultsSection = document.getElementById('comparisonResultsSection');
+    const loadingState = document.getElementById('loadingState');
+    const emptyState = document.getElementById('emptyState');
+
+    let selectedProducts = []; // Array of product objects
+
+    // Search products handler
+    async function performSearch(query) {
+        if (!query || query.trim().length < 2) {
+            dropdown.style.display = 'none';
+            return;
+        }
+        try {
+            const response = await fetch(`/api/compare/search?q=${encodeURIComponent(query)}`);
+            const data = await response.json();
+            if (data.products && data.products.length > 0) {
+                dropdown.innerHTML = '';
+                data.products.forEach(p => {
+                    const item = document.createElement('a');
+                    item.href = '#';
+                    item.className = 'list-group-item list-group-item-action d-flex justify-content-between align-items-center';
+                    item.innerHTML = `
+                        <div>
+                            <strong>${p.product_name}</strong>
+                            <div class="small text-muted">${p.store_name || 'Retailer'} • ₹${p.current_price || 'N/A'}</div>
+                        </div>
+                        <span class="badge bg-primary rounded-pill">+ Add</span>
+                    `;
+                    item.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        addProductToSelection(p);
+                        dropdown.style.display = 'none';
+                        searchInput.value = '';
+                    });
+                    dropdown.appendChild(item);
+                });
+                dropdown.style.display = 'block';
+            } else {
+                dropdown.innerHTML = '<div class="list-group-item text-muted">No products found.</div>';
+                dropdown.style.display = 'block';
+            }
+        } catch (err) {
+            console.error('Search error:', err);
+        }
+    }
+
+    searchInput.addEventListener('input', (e) => {
+        performSearch(e.target.value);
+    });
+
+    searchBtn.addEventListener('click', () => {
+        performSearch(searchInput.value);
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!searchInput.contains(e.target) && !dropdown.contains(e.target)) {
+            dropdown.style.display = 'none';
+        }
+    });
+
+    function addProductToSelection(product) {
+        if (selectedProducts.length >= 4) {
+            alert('You can compare a maximum of 4 products at once.');
+            return;
+        }
+        // Check duplicate by id or name+store
+        const exists = selectedProducts.some(p => 
+            (p.product_id && p.product_id === product.product_id) || 
+            (p.product_name === product.product_name && p.store_name === product.store_name)
+        );
+        if (exists) {
+            alert('This product is already in your comparison list.');
+            return;
+        }
+        selectedProducts.push(product);
+        renderSelectedTags();
+    }
+
+    function removeProduct(index) {
+        selectedProducts.splice(index, 1);
+        renderSelectedTags();
+        if (selectedProducts.length < 2) {
+            resultsSection.style.display = 'none';
+            emptyState.style.display = 'block';
+        }
+    }
+
+    function renderSelectedTags() {
+        if (selectedProducts.length === 0) {
+            selectedContainer.innerHTML = '<span class="text-muted small fst-italic">No products selected yet. Search above to add 2 to 4 products.</span>';
+        } else {
+            selectedContainer.innerHTML = '';
+            selectedProducts.forEach((p, idx) => {
+                const tag = document.createElement('span');
+                tag.className = 'badge bg-primary d-flex align-items-center gap-2 p-2 fs-6';
+                tag.innerHTML = `
+                    <span>${p.product_name} (${p.store_name || 'Retailer'})</span>
+                    <button type="button" class="btn-close btn-close-white btn-sm" aria-label="Remove" data-index="${idx}"></button>
+                `;
+                tag.querySelector('button').addEventListener('click', () => removeProduct(idx));
+                selectedContainer.appendChild(tag);
+            });
+        }
+        document.getElementById('selectedCount').textContent = selectedProducts.length;
+        compareBtn.disabled = selectedProducts.length < 2;
+    }
+
+    clearAllBtn.addEventListener('click', () => {
+        selectedProducts = [];
+        renderSelectedTags();
+        resultsSection.style.display = 'none';
+        emptyState.style.display = 'block';
+    });
+
+    compareBtn.addEventListener('click', async () => {
+        if (selectedProducts.length < 2) return;
+
+        emptyState.style.display = 'none';
+        resultsSection.style.display = 'none';
+        loadingState.style.display = 'block';
+
+        try {
+            const response = await fetch('/api/compare/analyze', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ products: selectedProducts })
+            });
+            const data = await response.json();
+            if (response.ok && !data.insufficient_data) {
+                renderComparisonResults(data);
+                loadingState.style.display = 'none';
+                resultsSection.style.display = 'block';
+            } else {
+                loadingState.style.display = 'none';
+                emptyState.style.display = 'block';
+                alert(data.error || data.insufficient_reason || 'Insufficient data for comparison.');
+            }
+        } catch (err) {
+            console.error('Comparison error:', err);
+            loadingState.style.display = 'none';
+            emptyState.style.display = 'block';
+            alert('Failed to generate comparison. Please try again.');
+        }
+    });
+
+    function renderComparisonResults(data) {
+        // 1. AI Recommendations
+        const recContainer = document.getElementById('aiRecommendationsContainer');
+        recContainer.innerHTML = '';
+        const recs = data.recommendations || {};
+        if (Object.keys(recs).length === 0) {
+            recContainer.innerHTML = '<div class="col-12 text-muted">No specific recommendations available for this selection.</div>';
+        } else {
+            for (const [title, rec] of Object.entries(recs)) {
+                const col = document.createElement('div');
+                col.className = 'col-md-4';
+                col.innerHTML = `
+                    <div class="card h-100 border-0 shadow-sm bg-white">
+                        <div class="card-body">
+                            <span class="badge bg-${rec.tone || 'primary'} mb-2">${rec.label || title}</span>
+                            <p class="card-text text-dark small mb-0">${rec.reason}</p>
+                        </div>
+                    </div>
+                `;
+                recContainer.appendChild(col);
+            }
+        }
+
+        // 2. Price Comparison Table
+        const priceTableBody = document.querySelector('#priceComparisonTable tbody');
+        priceTableBody.innerHTML = '';
+        const priceRows = data.price_comparison || [];
+        priceRows.forEach(row => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>
+                    <strong>${row.product_name || selectedProducts[0].product_name}</strong>
+                    <div class="small text-muted">${row.store_name}</div>
+                </td>
+                <td class="fw-bold text-success">${row.current_price}</td>
+                <td><span class="text-muted text-decoration-line-through">${row.original_price}</span></td>
+                <td><span class="badge bg-danger">${row.discount_percent}</span></td>
+                <td><span class="badge bg-secondary">${row.availability}</span></td>
+                <td>
+                    ${row.product_url ? `<a href="${row.product_url}" target="_blank" class="btn btn-sm btn-outline-primary">View Store</a>` : '<span class="text-muted small">No link</span>'}
+                </td>
+            `;
+            priceTableBody.appendChild(tr);
+        });
+
+        // 3. Specifications Table
+        const specsCard = document.getElementById('specsCard');
+        const specsTableHead = document.querySelector('#specsComparisonTable thead tr');
+        const specsTableBody = document.querySelector('#specsComparisonTable tbody');
+        const compTable = data.comparison_table || {};
+        
+        if (Object.keys(compTable).length > 0) {
+            specsTableHead.innerHTML = '<th>Specification</th>';
+            selectedProducts.forEach(p => {
+                const th = document.createElement('th');
+                th.textContent = `${p.product_name} (${p.store_name || 'Retailer'})`;
+                specsTableHead.appendChild(th);
+            });
+
+            specsTableBody.innerHTML = '';
+            for (const [specKey, diffText] of Object.entries(compTable)) {
+                const tr = document.createElement('tr');
+                const tdKey = document.createElement('td');
+                tdKey.className = 'fw-bold text-capitalize';
+                tdKey.textContent = specKey;
+                tr.appendChild(tdKey);
+
+                // For simplicity, display the diff string or parse vs
+                selectedProducts.forEach(p => {
+                    const td = document.createElement('td');
+                    // pull spec from product or display N/A
+                    const val = p.specifications && p.specifications[specKey] ? p.specifications[specKey] : 'Not available';
+                    td.textContent = val;
+                    tr.appendChild(td);
+                });
+                specsTableBody.appendChild(tr);
+            }
+            specsCard.style.display = 'block';
+        } else {
+            specsCard.style.display = 'none';
+        }
+
+        // 4. Forecast Comparison Table
+        const forecastCard = document.getElementById('forecastCard');
+        const forecastTableHead = document.querySelector('#forecastComparisonTable thead tr');
+        const forecastTableBody = document.querySelector('#forecastComparisonTable tbody');
+        const forecastSummary = data.forecast_summary || {};
+
+        if (Object.keys(forecastSummary).length > 0) {
+            forecastTableHead.innerHTML = '<th>Horizon</th>';
+            selectedProducts.forEach(p => {
+                const th = document.createElement('th');
+                th.textContent = p.product_name;
+                forecastTableHead.appendChild(th);
+            });
+
+            forecastTableBody.innerHTML = '';
+            for (const [horizon, fData] of Object.entries(forecastSummary)) {
+                const tr = document.createElement('tr');
+                const tdHorizon = document.createElement('td');
+                tdHorizon.className = 'fw-bold';
+                tdHorizon.textContent = `${horizon} Days Ahead`;
+                tr.appendChild(tdHorizon);
+
+                const prices = fData.prices || [];
+                prices.forEach(pr => {
+                    const td = document.createElement('td');
+                    td.textContent = pr !== null ? `₹${Number(pr).toFixed(2)}` : 'Unavailable';
+                    tr.appendChild(td);
+                });
+                forecastTableBody.appendChild(tr);
+            }
+            forecastCard.style.display = 'block';
+        } else {
+            forecastCard.style.display = 'none';
+        }
+    }
+});
+</script>
+{% endblock %}

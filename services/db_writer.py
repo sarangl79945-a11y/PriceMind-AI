@@ -103,7 +103,13 @@ def write_product_price(
         _upsert_product_price(cursor, product_id, store_id, mapped)
 
         # 4. Append to the price history (audit trail).
-        _insert_price_history(cursor, product_id, store_id, mapped.price)
+        _insert_price_history(
+            cursor,
+            product_id,
+            store_id,
+            mapped.price,
+            mapped.original_price,
+        )
 
         # Everything succeeded – commit.
         connection.commit()
@@ -226,10 +232,16 @@ def _upsert_product_price(cursor, product_id: int, store_id: int, mapped: Mapped
             """
             UPDATE product_prices
             SET    price       = %s,
+                   original_price = %s,
                    product_url = %s
             WHERE  price_id    = %s
             """,
-            (str(mapped.price), mapped.product_url, existing["price_id"]),
+            (
+                str(mapped.price),
+                str(mapped.original_price) if mapped.original_price is not None else None,
+                mapped.product_url,
+                existing["price_id"],
+            ),
         )
         logger.debug(
             "Updated product_prices price_id=%d → price=%s",
@@ -240,10 +252,17 @@ def _upsert_product_price(cursor, product_id: int, store_id: int, mapped: Mapped
         # Insert a new price row.
         cursor.execute(
             """
-            INSERT INTO product_prices (product_id, store_id, price, product_url)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO product_prices
+                (product_id, store_id, price, original_price, product_url)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (product_id, store_id, str(mapped.price), mapped.product_url),
+            (
+                product_id,
+                store_id,
+                str(mapped.price),
+                str(mapped.original_price) if mapped.original_price is not None else None,
+                mapped.product_url,
+            ),
         )
         logger.debug(
             "Inserted product_prices for product_id=%d store_id=%d price=%s",
@@ -253,14 +272,26 @@ def _upsert_product_price(cursor, product_id: int, store_id: int, mapped: Mapped
         )
 
 
-def _insert_price_history(cursor, product_id: int, store_id: int, price: Decimal) -> None:
+def _insert_price_history(
+    cursor,
+    product_id: int,
+    store_id: int,
+    price: Decimal,
+    original_price: Optional[Decimal] = None,
+) -> None:
     """Append an audit row to price_history."""
     cursor.execute(
         """
-        INSERT INTO price_history (product_id, store_id, price)
-        VALUES (%s, %s, %s)
+        INSERT INTO price_history
+            (product_id, store_id, price, original_price)
+        VALUES (%s, %s, %s, %s)
         """,
-        (product_id, store_id, str(price)),
+        (
+            product_id,
+            store_id,
+            str(price),
+            str(original_price) if original_price is not None else None,
+        ),
     )
     logger.debug(
         "Inserted price_history for product_id=%d store_id=%d price=%s",

@@ -17,7 +17,10 @@ def main(collect_command=collect_main, forecast_command=forecast_main):
     if collection_exit != 0:
         logger.error("Price collection failed; forecast generation was not started")
         return collection_exit or 1
-    return forecast_command([])
+    forecast_exit = forecast_command([])
+    if forecast_exit != 0:
+        logger.error("Forecast generation reported errors; see forecast logs")
+    return forecast_exit
 
 
 if __name__ == "__main__":

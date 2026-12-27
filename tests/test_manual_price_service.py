@@ -124,13 +124,16 @@ class ManualPriceRouteTests(unittest.TestCase):
         application.app.config["TESTING"] = True
         self.client = application.app.test_client()
 
-    def test_home_contains_offer_finder_and_search_is_at_page_bottom(self):
+    def test_home_separates_name_only_search_from_manual_tracking(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         page = response.data.decode("utf-8")
         self.assertIn("Find Offers", page)
         self.assertIn('id="manual-product-url" name="product_url"', page)
-        self.assertLess(page.index('id="features"'), page.index('id="backup-product-search"'))
+        self.assertIn('id="product-search-form"', page)
+        self.assertIn('id="manual-price-tracking"', page)
+        self.assertLess(page.index('id="product-search-form"'), page.index('id="manual-price-tracking"'))
+        self.assertNotIn('id="backup-product-search"', page)
         self.assertEqual(page.count("Search for a product (e.g. iPhone 15, Galaxy S24)..."), 1)
 
     @patch("app.find_product_offers", return_value={"offers": [], "provider": "Google Search"})

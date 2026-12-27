@@ -4,6 +4,10 @@ import re
 import time
 import logging
 import json
+import hmac
+import secrets
+from collections.abc import Mapping
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import wraps
@@ -42,8 +46,22 @@ from services.manual_price_service import (
 )
 from services.product_offer_service import find_product_offers
 from services.price_history_service import analyze_price_history
-from services.price_forecast_service import load_dashboard_forecasts
+from services.ai_comparison_service import compare_products
+from services.market_probability_service import build_market_probability_outlook
+from services.live_listing_persistence import persist_live_listing_observations
+from services.live_search_orchestrator import fetch_live_products
+from services.smart_shopping_recommendation import build_recommendation
 from services.retailer_links import normalize_retailer_url, unique_retailer_urls
+from services.local_quick_buy_service import (
+    find_local_shop_listings,
+    get_owned_shop,
+    get_public_shop,
+    get_shop_dashboard,
+    register_shop,
+    search_product_catalog,
+    update_shop_details,
+    upsert_shop_inventory,
+)
 
 load_dotenv()
 
@@ -83,72 +101,15 @@ _live_product_serializer = URLSafeTimedSerializer(
 
 def get_live_products(search_query, force_datablue=False):
     """Search Google first and use DataBlue only if Google has no usable results."""
-
-    cache_key = " ".join(search_query.casefold().split())
-    cache_key = f"{cache_key}|datablue" if force_datablue else cache_key
-    now = time.monotonic()
-
-    with _live_search_cache_lock:
-        cached = _live_search_cache.get(cache_key)
-        if cached and cached[0] > now:
-            return [dict(product) for product in cached[1]]
-        _live_search_cache.pop(cache_key, None)
-
-    if force_datablue:
-        live_products, provider = [], None
-    else:
-        try:
-            live_products = GoogleSearchService().search_products(search_query)
-            provider = "Google Search" if live_products else None
-        except GoogleSearchConfigurationError as error:
-            logger.error("Google Search configuration issue: %s", error)
-            live_products, provider = [], None
-        except GoogleSearchError as error:
-            logger.warning("Google Search unavailable: %s", error)
-            live_products, provider = [], None
-        except Exception:
-            logger.exception("Unexpected Google Search failure")
-            live_products, provider = [], None
-
-    if not live_products:
-        logger.info("Google Search had no usable results; attempting DataBlue backup.")
-        data_blue = DataBlueService()
-        retailer_searches = (data_blue.search_amazon, data_blue.search_flipkart, data_blue.search_ajio)
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            futures = [executor.submit(search, search_query, limit=5) for search in retailer_searches]
-            for future in as_completed(futures):
-                try:
-                    live_products.extend(future.result())
-                except Exception:
-                    logger.exception("A DataBlue retailer search failed")
-        provider = "DataBlue Backup" if live_products else None
-    for product in live_products:
-        product["search_provider"] = provider
-    deduplicated = []
-    seen_products = set()
-    for product in live_products:
-        product_key = (product.get("product_url") or "").casefold().rstrip("/")
-        if not product_key:
-            product_key = " ".join((product.get("product_name") or "").casefold().split())
-        if product_key and product_key not in seen_products:
-            seen_products.add(product_key)
-            deduplicated.append(product)
-    live_products = deduplicated
-
-    with _live_search_cache_lock:
-        expired_keys = [
-            key
-            for key, (expires_at, _) in _live_search_cache.items()
-            if expires_at <= time.monotonic()
-        ]
-        for key in expired_keys:
-            _live_search_cache.pop(key, None)
-        _live_search_cache[cache_key] = (
-            time.monotonic() + LIVE_SEARCH_CACHE_TTL,
-            [dict(product) for product in live_products],
-        )
-
-    return live_products
+    return fetch_live_products(
+        search_query,
+        force_datablue=force_datablue,
+        google_service_factory=GoogleSearchService,
+        datablue_service_factory=DataBlueService,
+        cache=_live_search_cache,
+        cache_lock=_live_search_cache_lock,
+        cache_ttl=LIVE_SEARCH_CACHE_TTL,
+    )
 
 
 def _safe_search_return_path(value):
@@ -177,7 +138,7 @@ def _search_return_path(search_query):
 def _identity_tokens(name, brand=None):
     """Create an exact token identity; similarity alone never merges variants."""
     text = " ".join(part for part in (str(brand or ""), str(name or "")) if part)
-    text = re.sub(r"(\d)\s+(gb|tb|mah|mp|hz|inch|inches)\b", r"\1\2", text.casefold())
+    text = re.sub(r"(\d+)\s+(gb|tb|mah|mp|hz|inch|inches)\b", r"\1\2", text.casefold())
     return tuple(sorted(set(re.findall(r"[a-z0-9]+", text))))
 
 
@@ -300,6 +261,7 @@ def _validated_live_product(item):
         "discount_percentage": _discount_percentage(price, original_price),
         "product_url": product_url,
         "price_source": source,
+        "availability": str(item.get("availability")).strip()[:100] if item.get("availability") else None,
         "last_updated": str(item.get("last_updated")) if item.get("last_updated") is not None else None,
         "identity": _identity_tokens(name, brand),
     }
@@ -353,12 +315,26 @@ def _group_saved_products(rows):
     return products
 
 
-def _group_live_products(items, saved_identities):
-    """Group only exact-token live identities; keep conflicting retailer URLs separate."""
+def _group_live_products(items, saved_products):
+    """Group exact-token live identities without hiding unsaved retailer offers."""
+    saved_urls_by_identity = {}
+    for saved_product in saved_products or []:
+        identity = saved_product.get("identity")
+        if not identity:
+            continue
+        urls = saved_urls_by_identity.setdefault(identity, set())
+        urls.update(
+            offer.get("product_url")
+            for offer in saved_product.get("retailer_prices", [])
+            if offer.get("product_url")
+        )
+
     groups = {}
     for item in items or []:
         product = _validated_live_product(item)
-        if not product or not product["identity"] or product["identity"] in saved_identities:
+        if not product or not product["identity"]:
+            continue
+        if product["product_url"] in saved_urls_by_identity.get(product["identity"], set()):
             continue
         groups.setdefault(product["identity"], []).append(product)
 
@@ -384,7 +360,7 @@ def _group_live_products(items, saved_identities):
             retailer_prices.append({
                 key: match.get(key)
                 for key in ("store_name", "price", "original_price", "discount_percentage",
-                            "product_url", "price_source", "last_updated")
+                            "product_url", "price_source", "availability", "last_updated")
             })
         retailer_prices.sort(key=lambda offer: (offer["price"] is None, offer["price"] or Decimal("0")))
         lowest = retailer_prices[0]
@@ -395,11 +371,87 @@ def _group_live_products(items, saved_identities):
     return cards
 
 
+def _live_product_with_offers(product, retailer_prices):
+    """Copy one live identity with only the retailer offers in its route group."""
+    card = dict(product)
+    offers = [dict(offer) for offer in retailer_prices]
+    offers.sort(
+        key=lambda offer: (
+            _valid_money(offer.get("price")) is None,
+            _valid_money(offer.get("price")) or Decimal("0"),
+        )
+    )
+    card["retailer_prices"] = offers
+    lowest = offers[0]
+    for key in (
+        "store_name",
+        "price",
+        "original_price",
+        "discount_percentage",
+        "product_url",
+        "price_source",
+        "availability",
+        "last_updated",
+    ):
+        card[key] = lowest.get(key)
+    return card
+
+
+def _live_product_details_cards(product, persisted_listing_ids, back_url):
+    """Split one live identity into per-product saved cards and a temporary remainder."""
+    retailer_prices = product.get("retailer_prices")
+    if not isinstance(retailer_prices, list) or not retailer_prices:
+        retailer_prices = [{
+            key: product.get(key)
+            for key in (
+                "store_name",
+                "price",
+                "original_price",
+                "discount_percentage",
+                "product_url",
+                "price_source",
+                "availability",
+                "last_updated",
+            )
+        }]
+
+    persisted_groups = {}
+    temporary_offers = []
+    for offer in retailer_prices:
+        if not isinstance(offer, dict):
+            continue
+        product_id = persisted_listing_ids.get(offer.get("product_url"))
+        if product_id is not None and _valid_money(offer.get("price")) is not None:
+            persisted_groups.setdefault(product_id, []).append(offer)
+        else:
+            temporary_offers.append(offer)
+
+    cards = []
+    for product_id, offers in persisted_groups.items():
+        card = _live_product_with_offers(product, offers)
+        card["product_id"] = product_id
+        card["details_url"] = url_for(
+            "product_details", product_id=product_id, return_to=back_url
+        )
+        cards.append(card)
+
+    if temporary_offers:
+        card = _live_product_with_offers(product, temporary_offers)
+        card["product_id"] = None
+        card["details_url"] = url_for(
+            "live_product_details",
+            token=_live_product_token(card, back_url),
+        )
+        cards.append(card)
+
+    return cards
+
+
 def _live_product_token(product, back_url):
     payload = {
         "product": {key: product.get(key) for key in (
             "product_name", "brand", "category", "image_url", "price", "original_price",
-            "discount_percentage", "store_name", "product_url", "price_source", "last_updated",
+            "discount_percentage", "store_name", "product_url", "price_source", "availability", "last_updated",
         )},
         "retailer_prices": [dict(offer) for offer in product.get("retailer_prices", [])],
         "back_url": back_url,
@@ -429,6 +481,30 @@ def login_required(view):
         return view(*args, **kwargs)
 
     return wrapped_view
+
+
+def _local_shop_csrf_token():
+    token = session.get("_local_shop_csrf_token")
+    if not isinstance(token, str):
+        token = secrets.token_urlsafe(32)
+        session["_local_shop_csrf_token"] = token
+    return token
+
+
+def _validate_local_shop_csrf_token():
+    expected = session.get("_local_shop_csrf_token")
+    submitted = request.form.get("local_shop_csrf_token")
+    if (
+        not isinstance(expected, str)
+        or not isinstance(submitted, str)
+        or not hmac.compare_digest(expected, submitted)
+    ):
+        abort(400)
+
+
+@app.context_processor
+def inject_local_shop_csrf_token():
+    return {"local_shop_csrf_token": _local_shop_csrf_token}
 
 
 # =========================================================
@@ -527,6 +603,31 @@ def test_db():
 # =========================================================
 # PRODUCT SEARCH - MYSQL + LIVE RETAILER RESULTS
 # =========================================================
+def _filter_relevant_live_products(
+    live_products, query_terms, phone_search, phone_accessory_terms
+):
+    """Filter live provider results by name, brand, and category terms."""
+    relevant = []
+    for product in live_products:
+        searchable = " ".join(
+            str(product.get(field) or "")
+            for field in ("product_name", "brand", "category")
+        )
+        searchable_terms = re.findall(r"[a-z0-9]+", searchable.lower())
+        if phone_search and phone_accessory_terms.intersection(searchable_terms):
+            continue
+        if all(term in searchable_terms for term in query_terms):
+            product["product_id"] = None
+            product["category"] = product.get("category", "Product")
+            relevant.append(product)
+    return relevant
+
+
+def _like_search_pattern(value):
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 @app.route("/search", methods=["GET", "POST"])
 def search_products():
     search_query = request.values.get("query", "").strip()
@@ -547,53 +648,13 @@ def search_products():
     back_url = _search_return_path(search_query)
 
     # -----------------------------------------------------
-    # 1. Search existing products in MySQL
-    # -----------------------------------------------------
-    try:
-        connection = get_db_connection()
-        cursor = connection.cursor(dictionary=True)
-        sql = """
-            SELECT
-                p.product_id,
-                s.store_id,
-                p.product_name,
-                p.brand,
-                p.category,
-                s.store_name,
-                pp.price,
-                pp.product_url,
-                pp.original_price,
-                pp.price_source,
-                pp.last_updated
-            FROM products p
-            LEFT JOIN product_prices pp
-                ON p.product_id = pp.product_id
-            LEFT JOIN stores s
-                ON pp.store_id = s.store_id
-            WHERE p.product_name LIKE %s
-            ORDER BY pp.price ASC
-        """
-
-        cursor.execute(sql, ("%" + search_query + "%",))
-        database_products = cursor.fetchall()
-
-    except Exception:
-        logger.exception("Database product lookup failed")
-        database_products = []
-    finally:
-        if "cursor" in locals():
-            cursor.close()
-        if "connection" in locals():
-            connection.close()
-
-    # -----------------------------------------------------
-    # 2. Search live Amazon, Flipkart, and AJIO products.
+    # 1. Search live Amazon, Flipkart, and AJIO products.
     # -----------------------------------------------------
     live_products = get_live_products(search_query)
     provider = live_products[0].get("search_provider") if live_products else None
 
     # -----------------------------------------------------
-    # 3. Filter irrelevant live product results
+    # 2. Filter irrelevant live product results
     # -----------------------------------------------------
     query_terms = re.findall(
         r"[a-z0-9]+",
@@ -629,28 +690,9 @@ def search_products():
         "mount", "battery", "powerbank",
     }
 
-    for product in live_products:
-        title = product.get("product_name") or ""
-
-        title_terms = re.findall(
-            r"[a-z0-9]+",
-            title.lower(),
-        )
-
-        if phone_search and phone_accessory_terms.intersection(title_terms):
-            continue
-
-        # Every meaningful search term must appear
-        # in the product title.
-        if all(term in title_terms for term in query_terms):
-            product["product_id"] = None
-
-            product["category"] = product.get(
-                "category",
-                "Product",
-            )
-
-            relevant_products.append(product)
+    relevant_products = _filter_relevant_live_products(
+        live_products, query_terms, phone_search, phone_accessory_terms
+    )
 
     # A syntactically valid Google result can still be irrelevant to the user's
     # query. In that case treat Google as having no usable results and retry
@@ -658,30 +700,68 @@ def search_products():
     if provider == "Google Search" and not relevant_products:
         live_products = get_live_products(search_query, force_datablue=True)
         provider = live_products[0].get("search_provider") if live_products else None
-        for product in live_products:
-            title_terms = re.findall(r"[a-z0-9]+", (product.get("product_name") or "").lower())
-            if phone_search and phone_accessory_terms.intersection(title_terms):
-                continue
-            if all(term in title_terms for term in query_terms):
-                product["product_id"] = None
-                product["category"] = product.get("category", "Product")
-                relevant_products.append(product)
+        relevant_products = _filter_relevant_live_products(
+            live_products, query_terms, phone_search, phone_accessory_terms
+        )
+
+    try:
+        persisted_listing_ids = persist_live_listing_observations(
+            relevant_products, search_query
+        )
+    except Exception:
+        logger.exception(
+            "Live search results could not be persisted; keeping them temporary"
+        )
+        persisted_listing_ids = {}
 
     # -----------------------------------------------------
-    # 4. Group saved retailer rows and remove exact live duplicates.
+    # Load saved products after live prices have been persisted so the first
+    # search displays their current saved values instead of a stale snapshot.
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        like_pattern = _like_search_pattern(search_query)
+        cursor.execute(
+            """SELECT p.product_id, s.store_id, p.product_name, p.brand, p.category,
+                      p.image_url, s.store_name, pp.price, pp.product_url, pp.original_price,
+                      pp.price_source, pp.last_updated
+               FROM products p
+               LEFT JOIN product_prices pp ON p.product_id = pp.product_id
+               LEFT JOIN stores s ON pp.store_id = s.store_id
+               WHERE (p.product_name LIKE %s
+                      OR COALESCE(p.brand, '') LIKE %s
+                      OR COALESCE(p.category, '') LIKE %s)
+               ORDER BY pp.price ASC""",
+            (like_pattern, like_pattern, like_pattern),
+        )
+        database_products = cursor.fetchall()
+    except Exception:
+        logger.exception("Database product lookup failed")
+        database_products = []
+    finally:
+        if "cursor" in locals() and cursor is not None:
+            cursor.close()
+        if "connection" in locals() and connection is not None:
+            connection.close()
+
+    # -----------------------------------------------------
+    # 3. Group saved retailer rows and remove exact live duplicates.
     # -----------------------------------------------------
     database_products = _group_saved_products(database_products)
-    saved_identities = {product["identity"] for product in database_products}
-    live_products = _group_live_products(relevant_products, saved_identities)
+    live_products = _group_live_products(relevant_products, database_products)
     for product in database_products:
         product["details_url"] = url_for(
             "product_details", product_id=product["product_id"], return_to=back_url
         )
-    for product in live_products:
-        product["details_url"] = url_for(
-            "live_product_details",
-            token=_live_product_token(product, back_url),
+    live_products = [
+        card
+        for product in live_products
+        for card in _live_product_details_cards(
+            product,
+            persisted_listing_ids if isinstance(persisted_listing_ids, Mapping) else {},
+            back_url,
         )
+    ]
     products = database_products + live_products
 
     # -----------------------------------------------------
@@ -715,7 +795,97 @@ def search_products():
     )
 
 
-@app.route("/products/<int:product_id>")
+# =========================================================
+# AI PRODUCT COMPARISON
+# =========================================================
+@app.route("/compare", methods=["GET"])
+def compare():
+    """Render the AI Product Comparison dashboard."""
+    return render_template("compare.html")
+
+
+@app.route("/api/compare/search", methods=["GET"])
+def api_compare_search():
+    """Search products for comparison using existing product search."""
+    query = request.args.get("q", "").strip()
+    if not query:
+        return jsonify({"products": []})
+
+    # Use the existing live product search
+    try:
+        live_products = get_live_products(query)
+    except Exception as e:
+        logger.exception("Compare search failed")
+        return jsonify({"products": [], "error": str(e)}), 500
+
+    # Normalize to comparison-friendly format
+    results = []
+    for p in (live_products or [])[:20]:
+        results.append({
+            "product_id": p.get("product_id"),
+            "product_name": p.get("product_name", "Unknown Product"),
+            "brand": p.get("brand"),
+            "category": p.get("category", "Product"),
+            "store_name": p.get("store_name", "Retailer"),
+            "current_price": p.get("price"),
+            "original_price": p.get("original_price"),
+            "product_url": p.get("product_url"),
+            "availability": p.get("availability"),
+            "last_updated": p.get("last_updated"),
+            "specifications": p.get("specifications", {}),
+            "image_url": p.get("image_url"),
+        })
+    return jsonify({"products": results})
+
+
+@app.route("/api/compare/analyze", methods=["POST"])
+def api_compare_analyze():
+    """Analyze selected products and return AI comparison results."""
+    data = request.get_json(silent=True) or {}
+    products = data.get("products", [])
+    user_priority = data.get("user_priority", "best_overall_value")
+
+    if not isinstance(products, list) or len(products) < 2:
+        return jsonify({
+            "error": "At least 2 products are required for comparison.",
+            "insufficient_data": True
+        }), 400
+
+    if len(products) > 4:
+        return jsonify({
+            "error": "A maximum of 4 products can be compared at once.",
+            "insufficient_data": True
+        }), 400
+
+    # Normalize product data for comparison service
+    normalized = []
+    for p in products:
+        normalized.append({
+            "product_name": p.get("product_name", "Unknown Product"),
+            "store_name": p.get("store_name", "Retailer"),
+            "current_price": p.get("current_price"),
+            "original_price": p.get("original_price"),
+            "product_url": p.get("product_url"),
+            "availability": p.get("availability", "Not recorded"),
+            "last_updated": p.get("last_updated"),
+            "specifications": p.get("specifications", {}),
+            "category": p.get("category", "Product"),
+            "forecasts": p.get("forecasts", {}),
+            "image_url": p.get("image_url"),
+        })
+
+    try:
+        result = compare_products(normalized, user_priorities=[user_priority])
+        return jsonify(result)
+    except Exception as e:
+        logger.exception("Compare analysis failed")
+        return jsonify({
+            "error": "Analysis failed. Please try again.",
+            "insufficient_data": True
+        }), 500
+
+
+@app.route("/products/<int:product_id>", methods=["GET", "POST"])
 def product_details(product_id):
     """Show a stored product and analyze each retailer's history separately."""
     connection = None
@@ -738,7 +908,7 @@ def product_details(product_id):
         else:
             cursor.execute(
                 """
-                SELECT pp.store_id, s.store_name, pp.price, pp.last_updated,
+                SELECT pp.product_id, pp.store_id, s.store_name, pp.price, pp.last_updated,
                        pp.original_price, pp.product_url, pp.price_source
                 FROM product_prices AS pp
                 INNER JOIN stores AS s ON s.store_id = pp.store_id
@@ -760,15 +930,70 @@ def product_details(product_id):
     if product is None:
         abort(404)
 
+    for offer in offers:
+        offer["product_id"] = product_id
+
     # Keep each retailer's history independent. Never call the service without
     # store_id here, since that would mix separate retailer price series.
-    forecast_panels = load_dashboard_forecasts(
+    raw_forecast_panels = load_dashboard_forecasts(
         product_id, [offer["store_id"] for offer in offers]
+    )
+    forecast_panels, has_available_forecast = _prepare_forecast_panels(
+        raw_forecast_panels, [offer["store_id"] for offer in offers]
     )
     for offer in offers:
         offer["history"] = analyze_price_history(product_id, offer["store_id"])
         offer["forecasts"] = forecast_panels.get(offer["store_id"], {})
+        offer["chart_data"] = _prepare_price_chart_data(
+            offer["history"], offer["forecasts"], offer.get("store_name")
+        )
+    market_probability_outlook = build_market_probability_outlook(
+        product_id,
+        offers,
+        {offer["store_id"]: offer["history"] for offer in offers},
+    )
+    for offer in offers:
+        offer["recommendation"] = build_recommendation(
+            offer.get("price"),
+            offer.get("last_updated"),
+            offer["history"],
+            offer["forecasts"],
+            market_outlook=market_probability_outlook,
+        )
     lowest_offer = _prepare_price_comparison(offers)
+    verified_online_offer = min(
+        (
+            offer for offer in offers
+            if offer.get("price") is not None and offer.get("purchase_url")
+        ),
+        key=lambda offer: offer["price"],
+        default=None,
+    )
+    local_location = request.values.get("local_location", "").strip()
+    local_latitude = request.values.get("customer_lat", "").strip()
+    local_longitude = request.values.get("customer_lon", "").strip()
+    local_sort = request.values.get(
+        "local_sort",
+        "distance" if local_latitude and local_longitude else "price",
+    )
+    local_listings = []
+    local_search_error = None
+    try:
+        local_listings = find_local_shop_listings(
+            product_id,
+            location=local_location,
+            customer_lat=local_latitude,
+            customer_lon=local_longitude,
+            sort_by=local_sort,
+            online_lowest_price=(
+                verified_online_offer["price"] if verified_online_offer else None
+            ),
+        )
+    except ValueError as error:
+        local_search_error = str(error)
+    except Exception:
+        logger.exception("Could not load local listings for product_id=%s", product_id)
+        local_search_error = "Local shop listings are temporarily unavailable."
 
     return render_template(
         "product_details.html",
@@ -777,7 +1002,369 @@ def product_details(product_id):
         lowest_offer=lowest_offer,
         back_url=_safe_search_return_path(request.args.get("return_to")) or url_for("home"),
         is_live=False,
+        market_probability_outlook=market_probability_outlook,
+        has_available_forecast=has_available_forecast,
+        local_listings=local_listings,
+        local_location=local_location,
+        local_latitude=local_latitude,
+        local_longitude=local_longitude,
+        local_sort=local_sort,
+        local_search_error=local_search_error,
     )
+
+
+@app.route("/local-quick-buy", methods=["GET", "POST"])
+def local_quick_buy():
+    query = request.values.get("product_query", "").strip()
+    location = request.values.get("local_location", "").strip()
+    customer_lat = request.values.get("customer_lat", "").strip()
+    customer_lon = request.values.get("customer_lon", "").strip()
+    sort_by = request.values.get(
+        "local_sort", "distance" if customer_lat and customer_lon else "price"
+    )
+    products = []
+    search_error = None
+    if query:
+        try:
+            products = search_product_catalog(query)
+        except ValueError as error:
+            search_error = str(error)
+        except Exception:
+            logger.exception("Local Quick Buy catalog search failed")
+            search_error = "Product search is temporarily unavailable."
+    return render_template(
+        "local_quick_buy.html",
+        query=query,
+        location=location,
+        customer_lat=customer_lat,
+        customer_lon=customer_lon,
+        sort_by=sort_by,
+        products=products,
+        search_error=search_error,
+    )
+
+
+@app.route("/local-shops/<int:shop_id>")
+def local_shop_details(shop_id):
+    try:
+        shop = get_public_shop(shop_id)
+    except Exception:
+        logger.exception("Could not load public local shop details for shop_id=%s", shop_id)
+        abort(503)
+    if shop is None:
+        abort(404)
+    return render_template("local_shop_details.html", shop=shop)
+
+
+@app.route("/shop/register", methods=["GET", "POST"])
+@login_required
+def shop_register():
+    if request.method == "GET":
+        try:
+            shop = get_owned_shop(session["user_id"])
+        except Exception:
+            logger.exception("Could not check shop ownership for user_id=%s", session["user_id"])
+            abort(503)
+        if shop is not None:
+            return redirect(url_for("shop_dashboard"))
+        return render_template("shop_register.html")
+
+    _validate_local_shop_csrf_token()
+    try:
+        register_shop(session["user_id"], request.form)
+    except ValueError as error:
+        return render_template("shop_register.html", form_error=str(error)), 400
+    except Exception:
+        logger.exception("Could not register local shop for user_id=%s", session["user_id"])
+        abort(503)
+    flash("Your shop is registered. Add products and current stock details.", "success")
+    return redirect(url_for("shop_dashboard"))
+
+
+@app.route("/shop/dashboard")
+@login_required
+def shop_dashboard():
+    try:
+        dashboard_data = get_shop_dashboard(session["user_id"])
+    except PermissionError:
+        abort(403)
+    except Exception:
+        logger.exception("Could not load shop dashboard for user_id=%s", session["user_id"])
+        abort(503)
+    return render_template("shop_dashboard.html", **dashboard_data)
+
+
+@app.route("/shop/settings", methods=["POST"])
+@login_required
+def shop_settings():
+    _validate_local_shop_csrf_token()
+    try:
+        update_shop_details(
+            session["user_id"], request.form.get("shop_id"), request.form
+        )
+    except PermissionError:
+        abort(403)
+    except ValueError as error:
+        flash(str(error), "danger")
+    except Exception:
+        logger.exception("Could not update shop for user_id=%s", session["user_id"])
+        abort(503)
+    else:
+        flash("Shop details updated.", "success")
+    return redirect(url_for("shop_dashboard"))
+
+
+@app.route("/shop/inventory", methods=["POST"])
+@login_required
+def shop_inventory():
+    _validate_local_shop_csrf_token()
+    try:
+        upsert_shop_inventory(
+            session["user_id"],
+            request.form.get("shop_id"),
+            request.form.get("product_id"),
+            request.form,
+        )
+    except PermissionError:
+        abort(403)
+    except LookupError as error:
+        flash(str(error), "danger")
+    except ValueError as error:
+        flash(str(error), "danger")
+    except Exception:
+        logger.exception("Could not update shop inventory for user_id=%s", session["user_id"])
+        abort(503)
+    else:
+        flash("Product and stock details saved.", "success")
+    return redirect(url_for("shop_dashboard"))
+
+
+def _unavailable_forecast(reason):
+    return {"available": False, "reason": reason}
+
+
+def _normalize_forecast_status(status):
+    """Return a template-safe status, treating incomplete estimates as unavailable."""
+    if not isinstance(status, Mapping):
+        return _unavailable_forecast("No eligible forecast has been generated.")
+    if status.get("available") is not True:
+        reason = status.get("reason")
+        return _unavailable_forecast(
+            reason.strip() if isinstance(reason, str) and reason.strip()
+            else "No eligible forecast has been generated."
+        )
+
+    estimate = status.get("forecast")
+    if not isinstance(estimate, Mapping):
+        return _unavailable_forecast("Forecast data is incomplete or invalid.")
+
+    normalized_estimate = dict(estimate)
+    for field in ("predicted_price", "lower_bound", "upper_bound", "prediction_interval_level"):
+        value = estimate.get(field)
+        if value is None and field != "predicted_price":
+            normalized_estimate[field] = None
+            continue
+        if isinstance(value, bool):
+            return _unavailable_forecast("Forecast data is incomplete or invalid.")
+        try:
+            value = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError, OverflowError):
+            return _unavailable_forecast("Forecast data is incomplete or invalid.")
+        if not value.is_finite():
+            return _unavailable_forecast("Forecast data is incomplete or invalid.")
+        normalized_estimate[field] = value
+
+    prediction_date = estimate.get("prediction_date")
+    observation_count = estimate.get("training_observation_count")
+    if (
+        not isinstance(prediction_date, (date, datetime))
+        or isinstance(observation_count, bool)
+        or not isinstance(observation_count, int)
+        or observation_count < 0
+        or not isinstance(estimate.get("model_name"), str)
+        or not estimate["model_name"].strip()
+        or estimate.get("created_at") is None
+        or normalized_estimate["predicted_price"] <= 0
+        or (
+            normalized_estimate["lower_bound"] is not None
+            and normalized_estimate["lower_bound"] <= 0
+        )
+        or (
+            normalized_estimate["upper_bound"] is not None
+            and normalized_estimate["upper_bound"] <= 0
+        )
+        or (
+            normalized_estimate["lower_bound"] is not None
+            and normalized_estimate["upper_bound"] is not None
+            and normalized_estimate["lower_bound"] > normalized_estimate["upper_bound"]
+        )
+        or (
+            normalized_estimate["prediction_interval_level"] is not None
+            and not Decimal("0")
+            < normalized_estimate["prediction_interval_level"]
+            < Decimal("100")
+        )
+    ):
+        return _unavailable_forecast("Forecast data is incomplete or invalid.")
+
+    return {
+        "available": True,
+        "reason": None,
+        "forecast": normalized_estimate,
+    }
+
+
+def _prepare_forecast_panels(forecast_panels, store_ids):
+    """Normalize panel data and determine whether any retailer has a valid estimate."""
+    if not isinstance(forecast_panels, Mapping):
+        forecast_panels = {}
+
+    normalized_panels = {}
+    has_available_forecast = False
+    for store_id in store_ids:
+        store_forecasts = forecast_panels.get(store_id)
+        if not isinstance(store_forecasts, Mapping):
+            store_forecasts = {}
+        normalized_store_forecasts = {
+            horizon: _normalize_forecast_status(store_forecasts.get(horizon))
+            for horizon in (7, 30)
+        }
+        normalized_panels[store_id] = normalized_store_forecasts
+        has_available_forecast = has_available_forecast or any(
+            status["available"] for status in normalized_store_forecasts.values()
+        )
+
+    return normalized_panels, has_available_forecast
+
+
+def _prepare_price_chart_data(history, forecasts, store_name):
+    """Prepare actual observations and saved forecasts for date-aligned charts."""
+    history = history if isinstance(history, Mapping) else {}
+    observations = []
+    discount_observations = []
+    for observation in history.get("observations", []):
+        if not isinstance(observation, Mapping):
+            continue
+        timestamp = _chart_timestamp(observation.get("recorded_at"))
+        price = _chart_price(observation.get("price"))
+        if timestamp is not None and price is not None:
+            serialized, order = timestamp
+            observations.append((order, {"date": serialized, "price": price}))
+            discount_pct = observation.get("discount_percentage")
+            if discount_pct is not None and not isinstance(discount_pct, bool):
+                try:
+                    discount_val = Decimal(str(discount_pct))
+                except (InvalidOperation, TypeError, ValueError, OverflowError):
+                    discount_val = None
+                if discount_val is not None and discount_val.is_finite() and discount_val > 0:
+                    discount_observations.append((
+                        order,
+                        {
+                            "date": serialized,
+                            "discount_percentage": format(discount_val.quantize(Decimal("0.01")), "f"),
+                        },
+                    ))
+    observations.sort(key=lambda item: item[0])
+    discount_observations.sort(key=lambda item: item[0])
+
+    forecasts = forecasts if isinstance(forecasts, Mapping) else {}
+    chart_forecasts = {}
+    for horizon in (7, 30):
+        status = forecasts.get(horizon)
+        if not isinstance(status, Mapping) or status.get("available") is not True:
+            reason = status.get("reason") if isinstance(status, Mapping) else None
+            chart_forecasts[horizon] = {
+                "available": False,
+                "reason": reason or "No eligible forecast has been generated.",
+            }
+            continue
+
+        estimate = status.get("forecast")
+        if not isinstance(estimate, Mapping):
+            chart_forecasts[horizon] = {
+                "available": False,
+                "reason": "Saved forecast data is incomplete.",
+            }
+            continue
+        target_date = _chart_target_date(estimate.get("prediction_date"))
+        price = _chart_price(estimate.get("predicted_price"))
+        if target_date is None or price is None:
+            chart_forecasts[horizon] = {
+                "available": False,
+                "reason": "Saved forecast data is incomplete.",
+            }
+            continue
+
+        chart_forecast = {
+            "available": True,
+            "date": target_date,
+            "price": price,
+            "lower_bound": _chart_price(estimate.get("lower_bound")),
+            "upper_bound": _chart_price(estimate.get("upper_bound")),
+            "prediction_interval_level": _chart_price(
+                estimate.get("prediction_interval_level")
+            ),
+        }
+        lower_bound = chart_forecast["lower_bound"]
+        upper_bound = chart_forecast["upper_bound"]
+        if lower_bound is None or upper_bound is None:
+            chart_forecast["lower_bound"] = None
+            chart_forecast["upper_bound"] = None
+            chart_forecast["prediction_interval_level"] = None
+        chart_forecasts[horizon] = chart_forecast
+
+    return {
+        "store_name": store_name or "Retailer",
+        "history_error": bool(history.get("error")),
+        "observations": [item[1] for item in observations],
+        "discount_observations": [item[1] for item in discount_observations],
+        "forecasts": chart_forecasts,
+    }
+
+
+def _chart_timestamp(value):
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        parsed = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if parsed.utcoffset() is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed.isoformat(), parsed
+
+
+def _chart_target_date(value):
+    if isinstance(value, datetime):
+        if value.utcoffset() is not None:
+            value = value.astimezone(timezone.utc)
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip()[:10]).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _chart_price(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        return None
+    if not amount.is_finite() or amount <= 0:
+        return None
+    return format(amount, "f")
 
 
 @app.route("/products/live/<token>")
@@ -825,6 +1412,12 @@ def live_product_details(token):
         offer["original_price"] = _valid_money(offer.get("original_price"))
         offer["discount_percentage"] = _valid_money(offer.get("discount_percentage"))
         offer["history"] = empty_history
+        offer["recommendation"] = build_recommendation(
+            offer.get("price"),
+            offer.get("last_updated"),
+            offer["history"],
+            {},
+        )
         offers.append(offer)
     lowest_offer = _prepare_price_comparison(offers)
 
@@ -835,7 +1428,32 @@ def live_product_details(token):
         lowest_offer=lowest_offer,
         back_url=back_url,
         is_live=True,
+        live_token=token,
     )
+
+
+@app.route("/products/live/<token>/save", methods=["POST"])
+def save_live_product(token):
+    """Persist a temporary live listing so historical price tracking can begin."""
+    try:
+        payload = _live_product_serializer.loads(token, max_age=LIVE_PRODUCT_TOKEN_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        abort(404)
+
+    product = payload.get("product") if isinstance(payload, dict) else None
+    if not isinstance(product, dict) or not product.get("product_name") or not product.get("product_url"):
+        abort(404)
+
+    retailer_prices = payload.get("retailer_prices")
+    listings = retailer_prices if isinstance(retailer_prices, list) and retailer_prices else [product]
+    persisted = persist_live_listing_observations(listings, product["product_name"])
+    if persisted:
+        product_id = next(iter(persisted.values()))
+        flash("Product saved! Historical price tracking has started.", "success")
+        return redirect(url_for("product_details", product_id=product_id))
+
+    flash("Could not save this temporary listing for tracking.", "warning")
+    return redirect(url_for("live_product_details", token=token))
 
 
 def _render_manual_products(pending=None, message=None):
@@ -1284,16 +1902,112 @@ def logout():
     return redirect(url_for("login"))
 
 
+from services.price_alert_service import (
+    PriceAlertError,
+    create_price_alert,
+    delete_price_alert,
+    list_user_alerts,
+)
+
+
+from services.market_intelligence_service import collect_market_intelligence
+from services.ai_market_analysis_service import analyze_market_intelligence
+from services.hybrid_price_prediction_service import generate_hybrid_predictions
+
+
+@app.route("/api/products/<int:product_id>/market-intelligence", methods=["GET"])
+def api_product_market_intelligence(product_id):
+    """Return market intelligence records, AI analysis, and hybrid predictions for a product."""
+    if product_id <= 0:
+        return jsonify({"error": "Invalid product_id"}), 400
+    conn = get_db_connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute("SELECT product_id, product_name FROM products WHERE product_id = %s", (product_id,))
+        product = cursor.fetchone()
+        if not product:
+            return jsonify({"error": "Product not found"}), 404
+        cursor.execute(
+            "SELECT MIN(price) AS current_price FROM product_prices WHERE product_id = %s",
+            (product_id,),
+        )
+        price_row = cursor.fetchone() or {}
+        current_price = price_row.get("current_price")
+    finally:
+        cursor.close()
+        conn.close()
+
+    records = collect_market_intelligence(product_id, product["product_name"])
+    analysis = analyze_market_intelligence(product_id, product["product_name"], records)
+    predictions = generate_hybrid_predictions(
+        product_id,
+        current_price,
+        market_analysis=analysis,
+        records_count=len(records),
+    )
+    return jsonify({
+        "product_id": product_id,
+        "product_name": product["product_name"],
+        "records_count": len(records),
+        "records": records[:5],
+        "analysis": analysis,
+        "predictions": [
+            {
+                **p,
+                "current_price": str(p["current_price"]) if p["current_price"] is not None else None,
+                "predicted_price": str(p["predicted_price"]) if p["predicted_price"] is not None else None,
+                "lower_bound": str(p["lower_bound"]) if p["lower_bound"] is not None else None,
+                "upper_bound": str(p["upper_bound"]) if p["upper_bound"] is not None else None,
+            }
+            for p in predictions
+        ],
+    })
+
+
 # =========================================================
-# USER DASHBOARD
+# USER DASHBOARD & PRICE ALERTS
 # =========================================================
 @app.route("/dashboard")
 @login_required
 def dashboard():
+    alerts = list_user_alerts(session.get("user_id"))
     return render_template(
         "dashboard.html",
         username=session.get("username"),
+        alerts=alerts,
     )
+
+
+@app.route("/alerts/create", methods=["POST"])
+@login_required
+def create_alert_route():
+    product_id = request.form.get("product_id", type=int)
+    target_price = request.form.get("target_price")
+    next_url = request.form.get("next")
+    try:
+        result = create_price_alert(session.get("user_id"), product_id, target_price)
+        if result["created"]:
+            flash("Price alert created! We will notify you when the price drops.", "success")
+        else:
+            flash("An identical active price alert already exists.", "info")
+    except PriceAlertError as exc:
+        flash(str(exc), "warning")
+    if next_url and next_url.startswith("/"):
+        return redirect(next_url)
+    if product_id:
+        return redirect(url_for("product_details", product_id=product_id))
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/alerts/<int:alert_id>/delete", methods=["POST"])
+@login_required
+def delete_alert_route(alert_id):
+    deleted = delete_price_alert(session.get("user_id"), alert_id)
+    if deleted:
+        flash("Price alert removed.", "success")
+    else:
+        flash("Price alert not found.", "warning")
+    return redirect(url_for("dashboard"))
 
 
 # =========================================================

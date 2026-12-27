@@ -92,14 +92,20 @@ class GoogleSearchService:
             image_meta = (pagemap.get("cse_image") or [{}])[0]
             snippet = item.get("snippet") or ""
             price = _money(" ".join(str(v) for v in (product_meta.get("price"), offer_meta.get("price"), snippet) if v))
+            price_is_structured = bool(product_meta.get("price") or offer_meta.get("price"))
+            original_price = _money(
+                product_meta.get("highPrice") or offer_meta.get("highPrice")
+            )
+            if not price_is_structured:
+                original_price = None
             image_url = image_meta.get("src")
             retailer = parsed.netloc.lower().removeprefix("www.")
             products.append({
                 "product_name": title, "brand": product_meta.get("brand"),
                 "store_name": retailer, "price": price,
-                "original_price": _money(product_meta.get("highPrice") or offer_meta.get("highPrice")),
+                "original_price": original_price,
                 "product_url": link, "image_url": image_url,
-                "price_is_structured": bool(product_meta.get("price") or offer_meta.get("price")),
+                "price_is_structured": price_is_structured,
                 "availability": offer_meta.get("availability") or product_meta.get("availability"),
                 "price_display_text": snippet,
                 "source_provider": "Google Search", "search_provider": "Google Search",

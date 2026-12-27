@@ -7,10 +7,13 @@ The web service uses Gunicorn; scheduled work does not run inside Flask.
 
 1. Connect the repository to Render and use the root `render.yaml` Blueprint.
 2. Configure the environment variables listed below in Render.
-3. Apply any unapplied database migrations once, in order, using the reviewed
-   SQL files in `migrations/`. The application does not apply migrations at
-   startup. In particular, apply `005_extend_price_predictions.sql` before
-   running the daily pipeline with the Stage 4 forecast command.
+3. Apply any unapplied database migrations once, in order. The application
+   does not apply migrations at startup. Use `python migrate_store_metadata.py`
+   for migration 006: it checks existing column definitions and adds only
+   missing columns. Do not execute `006_add_store_metadata.sql` directly when
+   any store metadata columns may already exist. Apply
+   `005_extend_price_predictions.sql` before running the daily pipeline with
+   the Stage 4 forecast command.
 
 Do not upload or commit the local `.env` file. It contains private credentials
 and is ignored by Git. Use the placeholder names and descriptions in
@@ -66,6 +69,14 @@ Google has no usable results. Automatic price collection uses DataBlue results
 only when product identity, retailer and price checks pass. Insufficient
 history or unsuccessful backtesting leaves forecasts unavailable; displayed
 forecasts are estimates, not guaranteed future prices.
+
+Saved product pages also show a separate 7-day and 30-day market-direction
+outlook when fresh, exact-product price movements or sufficient historical
+labels support one. It reports probabilities and evidence confidence, not an
+exact price, and does not replace saved forecast graphs or train models during
+page requests. Temporary listings and products without usable evidence show
+why no probability can be estimated. The outlook does not use unverified
+discount claims or external market news.
 
 Telegram LootScanner offers are read from saved database records by the web
 application. Telegram ingestion is a separate operation and requires its own

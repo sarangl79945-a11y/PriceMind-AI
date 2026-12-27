@@ -107,6 +107,210 @@
         </div>
     </section>
 
+    {% if not is_live %}
+    <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="local-quick-buy-title">
+        <div class="card-body p-4">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Nearby registered shops</p>
+            <h2 class="h3 mb-2" id="local-quick-buy-title">Local Quick Buy</h2>
+            <p class="text-muted">
+                Compare local shop prices with the lowest currently recorded online price.
+                Stock labels are marked unverified after 48 hours without an update.
+            </p>
+            <form method="post" action="{{ url_for('product_details', product_id=product.product_id) }}"
+                  class="row g-2 align-items-end mb-3" data-location-form>
+                <div class="col-12 col-md-5">
+                    <label class="form-label" for="local-location">Area, city, or PIN code</label>
+                    <input class="form-control" id="local-location" name="local_location"
+                           value="{{ local_location|default('') }}" maxlength="120"
+                           placeholder="For example, Indiranagar or 560038">
+                </div>
+                <input type="hidden" name="customer_lat" value="{{ local_latitude|default('') }}">
+                <input type="hidden" name="customer_lon" value="{{ local_longitude|default('') }}">
+                <div class="col-12 col-md-3">
+                    <label class="form-label" for="local-sort">Sort local shops</label>
+                    <select class="form-select" id="local-sort" name="local_sort">
+                        <option value="price" {% if local_sort|default('price') == 'price' %}selected{% endif %}>Price</option>
+                        <option value="distance" {% if local_sort|default('price') == 'distance' %}selected{% endif %}>Distance (requires location)</option>
+                    </select>
+                </div>
+                <div class="col-12 col-md-auto d-flex flex-wrap gap-2">
+                    <button class="btn btn-primary" type="submit">Search shops</button>
+                    <button class="btn btn-outline-secondary" type="button" data-geolocate>
+                        Use my location
+                    </button>
+                </div>
+                <div class="col-12">
+                    <small class="text-muted" data-location-message aria-live="polite">
+                        Location is used only after you select “Use my location”.
+                    </small>
+                </div>
+            </form>
+
+            {% if local_search_error %}
+            <div class="alert alert-warning" role="status">{{ local_search_error }}</div>
+            {% elif local_listings %}
+            <div class="row g-3">
+                {% for listing in local_listings %}
+                <div class="col-12 col-lg-6">
+                    <article class="border rounded-3 p-3 h-100">
+                        <div class="d-flex flex-wrap justify-content-between gap-2">
+                            <h3 class="h5 mb-1">{{ listing.shop_name }}</h3>
+                            <span class="badge text-bg-light border">{{ listing.stock_label }}</span>
+                        </div>
+                        <p class="small text-muted mb-2">
+                            {{ listing.address_line }}{% if listing.area %}, {{ listing.area }}{% endif %},
+                            {{ listing.city }}{% if listing.state %}, {{ listing.state }}{% endif %}
+                            {{ listing.postal_code }}
+                        </p>
+                        <p class="mb-1"><strong>Local price: ₹{{ "%.2f"|format(listing.local_price) }}</strong></p>
+                        {% if listing.online_lowest_price is not none %}
+                        <p class="small mb-1">Lowest recorded online: ₹{{ "%.2f"|format(listing.online_lowest_price) }}</p>
+                        {% if listing.price_difference > 0 %}
+                        <p class="small text-muted mb-1">Local price is ₹{{ "%.2f"|format(listing.price_difference) }} higher.</p>
+                        {% elif listing.price_difference < 0 %}
+                        <p class="small text-success mb-1">Local price is ₹{{ "%.2f"|format(-listing.price_difference) }} lower.</p>
+                        {% else %}
+                        <p class="small text-muted mb-1">Same as the lowest recorded online price.</p>
+                        {% endif %}
+                        {% else %}
+                        <p class="small text-muted mb-1">No valid current online price is available for comparison.</p>
+                        {% endif %}
+                        <p class="small mb-2">
+                            Distance:
+                            {% if listing.distance_km is not none %}{{ "%.1f"|format(listing.distance_km) }} km{% else %}Not available{% endif %}
+                        </p>
+                        <a class="btn btn-outline-primary btn-sm"
+                           href="{{ url_for('local_shop_details', shop_id=listing.shop_id) }}">Shop details and contact</a>
+                    </article>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="text-muted mb-0">No valid local shop listings are available for this product and area.</p>
+            {% endif %}
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="recommendation-title">
+        <div class="card-body p-4">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Shopping guidance</p>
+            <h2 class="h3 mb-2" id="recommendation-title">Smart Shopping Recommendation</h2>
+            <p class="small text-muted mb-3">
+                Guidance uses recent retailer prices, historical observations, and saved forecasts.
+                Forecasts are estimates, not guarantees.
+            </p>
+            {% if offers %}
+            <div class="row g-3">
+                {% for offer in offers %}
+                {% set recommendation = offer.get("recommendation", {}) %}
+                <div class="col-12 col-lg-6">
+                    <article class="border rounded-3 p-3 p-lg-4 h-100" aria-label="Recommendation for {{ offer.store_name or 'retailer' }}">
+                        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+                            <h3 class="h5 mb-0">{{ offer.store_name or "Retailer" }}</h3>
+                            <span class="badge text-bg-{{ recommendation.get('tone', 'secondary') }}">
+                                {{ recommendation.get("label", "INSUFFICIENT DATA") }}
+                            </span>
+                        </div>
+                        <p>{{ recommendation.get("reason", "There is not enough reliable data to make a recommendation.") }}</p>
+                        <div class="row g-2 small">
+                            <div class="col-6">
+                                <span class="text-muted d-block">Current price</span>
+                                <strong>{% if recommendation.get("current_price") is not none %}₹{{ "%.2f"|format(recommendation.current_price) }}{% else %}Not available{% endif %}</strong>
+                            </div>
+                            <div class="col-6">
+                                <span class="text-muted d-block">Historical average</span>
+                                <strong>{% if recommendation.get("historical_average") is not none %}₹{{ "%.2f"|format(recommendation.historical_average) }}{% else %}Not available{% endif %}</strong>
+                            </div>
+                            <div class="col-6">
+                                <span class="text-muted d-block">Predicted in 7 days</span>
+                                <strong>{% if recommendation.get("predicted_7_day") is not none %}₹{{ "%.2f"|format(recommendation.predicted_7_day) }}{% else %}Unavailable{% endif %}</strong>
+                            </div>
+                            <div class="col-6">
+                                <span class="text-muted d-block">Predicted in 30 days</span>
+                                <strong>{% if recommendation.get("predicted_30_day") is not none %}₹{{ "%.2f"|format(recommendation.predicted_30_day) }}{% else %}Unavailable{% endif %}</strong>
+                            </div>
+                        </div>
+                        {% if recommendation.get("difference_amount") is not none %}
+                        <p class="small fw-semibold mt-3 mb-0">
+                            {{ recommendation.get("difference_label") }} ₹{{ "%.2f"|format(recommendation.difference_amount) }}
+                        </p>
+                        {% endif %}
+                    </article>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="text-muted mb-0">No retailer price or forecast data is available for a recommendation.</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="market-outlook-title">
+        <div class="card-body p-4">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Retailer market signals</p>
+            <h2 class="h3 mb-2" id="market-outlook-title">Market-Aware Probability Prediction</h2>
+            <p class="small text-muted mb-3">
+                These are directional probabilities, not exact future prices, and are separate from the saved forecast graphs.
+                Unverified discounts and external market news are not used.
+            </p>
+            {% if is_live %}
+            <p class="text-muted mb-0">
+                A reliable probability cannot be estimated for this temporary listing because it has no persistent product identity or saved price history.
+            </p>
+            {% else %}
+            {% set market_horizons = market_probability_outlook.get("horizons", {}) if market_probability_outlook else {} %}
+            <div class="row g-3">
+                {% for horizon in (7, 30) %}
+                {% set outlook = market_horizons.get(horizon, {}) %}
+                <div class="col-12 col-lg-6">
+                    <article class="border rounded-3 p-3 p-lg-4 h-100" aria-label="{{ horizon }}-day market outlook">
+                        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+                            <h3 class="h5 mb-0">{{ horizon }}-day outlook</h3>
+                            <span class="badge text-bg-{% if outlook.get('confidence') == 'high' %}success{% elif outlook.get('confidence') == 'medium' %}warning{% else %}secondary{% endif %}">
+                                {{ outlook.get("confidence_label", "Low confidence") }}
+                            </span>
+                        </div>
+                        {% if outlook.get("available") and outlook.get("probabilities") %}
+                        <dl class="row small mb-3">
+                            <dt class="col-8">Price decrease probability</dt>
+                            <dd class="col-4 text-end fw-semibold">{{ outlook.probabilities.get("decrease") }}%</dd>
+                            <dt class="col-8">Price increase probability</dt>
+                            <dd class="col-4 text-end fw-semibold">{{ outlook.probabilities.get("increase") }}%</dd>
+                            <dt class="col-8">Stable price probability</dt>
+                            <dd class="col-4 text-end fw-semibold">{{ outlook.probabilities.get("stable") }}%</dd>
+                        </dl>
+                        {% if outlook.get("confidence_reason") %}
+                        <p class="small mb-2">{{ outlook.confidence_reason }}</p>
+                        {% endif %}
+                        {% if outlook.get("factors") %}
+                        <p class="small fw-semibold mb-1">Supporting market signals</p>
+                        <ul class="small ps-3 mb-2">
+                            {% for factor in outlook.factors %}<li>{{ factor }}</li>{% endfor %}
+                        </ul>
+                        {% endif %}
+                        <p class="small text-muted mb-1">
+                            Last updated: {% if outlook.get("last_updated") %}{{ outlook.last_updated }}{% else %}Not available{% endif %}
+                        </p>
+                        <p class="small text-muted mb-0">{{ outlook.get("method", "Market-signal estimate") }}</p>
+                        {% else %}
+                        <p class="small text-muted mb-2">
+                            {{ outlook.get("reason", "A probability cannot be estimated reliably from the available evidence.") }}
+                        </p>
+                        {% if outlook.get("retailer_count") %}
+                        <p class="small text-muted mb-0">
+                            Current prices alone do not establish whether prices will rise, fall, or remain stable.
+                        </p>
+                        {% endif %}
+                        {% endif %}
+                    </article>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+    </section>
+
     <section class="dashboard-section card border-0 shadow-sm mb-4" aria-labelledby="history-title">
         <div class="card-body p-4">
             <p class="text-uppercase text-primary small fw-semibold mb-1">Price over time</p>
@@ -161,39 +365,6 @@
                         {{ quality.get("duplicate_timestamp_count", 0) }} duplicate timestamp(s) resolved using the latest stored record.
                     </p>
                     {% endif %}
-                    <section class="forecast-panel border rounded-3 p-3 mb-3" aria-label="Price forecasts for {{ offer.store_name }}">
-                        <h4 class="h6 mb-2">Future price estimates</h4>
-                        <p class="small text-muted">Forecasts are estimates based on this retailer's automatic price history, not guaranteed future prices.</p>
-                        <div class="row g-3">
-                            {% for horizon in [7, 30] %}
-                            {% set status = offer.forecasts.get(horizon, {}) %}
-                            <div class="col-12 col-md-6">
-                                <h5 class="small fw-semibold">{{ horizon }}-day estimate</h5>
-                                {% if status.get("available") %}
-                                {% set estimate = status.get("forecast", {}) %}
-                                <p class="mb-1"><strong>₹{{ "%.2f"|format(estimate.predicted_price) }}</strong>
-                                    <span class="text-muted">({{ estimate.prediction_interval_level }}% range: ₹{{ "%.2f"|format(estimate.lower_bound) }}–₹{{ "%.2f"|format(estimate.upper_bound) }})</span>
-                                </p>
-                                <p class="small text-muted mb-0">Generated {{ estimate.created_at }} using {{ estimate.model_name }} and {{ estimate.training_observation_count }} observations.</p>
-                                {% if horizon == 30 and estimate.training_observation_count < 120 %}
-                                <p class="small text-warning-emphasis mb-0">The minimum threshold is met; 120 or more observations are preferred for this horizon.</p>
-                                {% endif %}
-                                {% else %}
-                                <p class="small text-muted mb-0">Forecast unavailable — {{ status.get("reason", "No eligible forecast has been generated.") }}</p>
-                                {% endif %}
-                            </div>
-                            {% endfor %}
-                        </div>
-                    </section>
-                    <div class="price-history-visual" role="img" aria-label="Price history chart for {{ offer.store_name }}">
-                        <svg class="price-history-chart w-100" viewBox="0 0 600 220" preserveAspectRatio="none">
-                            <title>Recorded prices at {{ offer.store_name }}</title>
-                            <line x1="24" y1="24" x2="24" y2="190" stroke="#cbd5e1" />
-                            <line x1="24" y1="190" x2="584" y2="190" stroke="#cbd5e1" />
-                            <polyline class="price-history-line" points="" fill="none" stroke="#2563eb" stroke-width="3" />
-                            <g class="price-history-points" fill="#2563eb"></g>
-                        </svg>
-                    </div>
                     <details class="mt-3">
                         <summary class="small fw-semibold">View recorded prices and dates</summary>
                         <ol class="history-observations small text-muted mt-2 mb-0">
@@ -226,8 +397,85 @@
                         </div>
                     </div>
                     {% else %}
-                    <p class="text-muted mb-0">Not enough recorded observations to show a price history for this retailer.</p>
+                    <p class="text-muted mb-0">No recorded price observations are available for this retailer.</p>
                     {% endif %}
+                    <section class="forecast-panel border rounded-3 p-3 mb-3" aria-label="Price forecasts for {{ offer.store_name }}">
+                        <h4 class="h6 mb-2">Future price estimates</h4>
+                        <p class="small text-muted">Forecasts are saved estimates based on this retailer's eligible automatic price history, not guaranteed future prices.</p>
+                        <div class="row g-3">
+                            {% for horizon in [7, 30] %}
+                            {% set status = offer.forecasts.get(horizon, {}) %}
+                            <div class="col-12 col-md-6">
+                                <h5 class="small fw-semibold">{{ horizon }}-day estimate</h5>
+                                {% if status.get("available") %}
+                                {% set estimate = status.get("forecast", {}) %}
+                                <p class="mb-1">
+                                    <strong>₹{{ "%.2f"|format(estimate.predicted_price) }}</strong>
+                                    {% if estimate.lower_bound is not none and estimate.upper_bound is not none %}
+                                    <span class="text-muted">
+                                        ({% if estimate.prediction_interval_level is not none %}{{ "%.0f"|format(estimate.prediction_interval_level) }}% range{% else %}Confidence range{% endif %}:
+                                        ₹{{ "%.2f"|format(estimate.lower_bound) }}–₹{{ "%.2f"|format(estimate.upper_bound) }})
+                                    </span>
+                                    {% endif %}
+                                </p>
+                                <p class="small text-muted mb-0">Target date {{ estimate.prediction_date.strftime("%Y-%m-%d") }}. Generated {{ estimate.created_at }} using {{ estimate.model_name }} and {{ estimate.training_observation_count }} observations.</p>
+                                {% if horizon == 30 and estimate.training_observation_count < 120 %}
+                                <p class="small text-warning-emphasis mb-0">The minimum threshold is met; 120 or more observations are preferred for this horizon.</p>
+                                {% endif %}
+                                {% else %}
+                                <p class="small text-muted mb-0">Forecast unavailable — {{ status.get("reason", "No eligible forecast has been generated.") }}</p>
+                                {% endif %}
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </section>
+                    <script type="application/json" class="price-chart-data">{{ offer.chart_data|tojson }}</script>
+                    <div class="row g-3" data-price-chart>
+                        {% for chart in [
+                            {"kind": "history", "title": "Historical prices", "horizon": ""},
+                            {"kind": "forecast", "title": "7-day forecast", "horizon": "7"},
+                            {"kind": "forecast", "title": "30-day forecast", "horizon": "30"}
+                        ] %}
+                        <div class="col-12 col-xl-4">
+                            <section class="price-chart-panel h-100" data-chart-kind="{{ chart.kind }}" data-horizon="{{ chart.horizon }}">
+                                <h4 class="h6">{{ chart.title }}</h4>
+                                <div class="price-history-visual">
+                                    <svg class="price-data-chart w-100" viewBox="0 0 640 280" preserveAspectRatio="xMidYMid meet"
+                                         role="img" aria-label="{{ chart.title }} for {{ offer.store_name or 'retailer' }}" hidden>
+                                        <title>{{ chart.title }} for {{ offer.store_name or "retailer" }}</title>
+                                        <g class="chart-grid"></g>
+                                        <rect class="chart-confidence-band" fill="#f97316" fill-opacity="0.18" stroke="#c2410c" stroke-opacity="0.35"></rect>
+                                        <polyline class="chart-actual-line" fill="none" stroke="#2563eb" stroke-width="3"></polyline>
+                                        <polyline class="chart-forecast-line" fill="none" stroke="#c2410c" stroke-width="3" stroke-dasharray="8 6"></polyline>
+                                        <g class="chart-markers"></g>
+                                        <text class="chart-date-start" text-anchor="start"></text>
+                                        <text class="chart-date-end" text-anchor="end"></text>
+                                    </svg>
+                                    <p class="chart-status small text-muted mb-0" role="status" data-chart-status>
+                                        {% if chart.kind == "history" %}
+                                            {% if offer.history.error %}Price history is temporarily unavailable.
+                                            {% elif not offer.chart_data.observations %}There are not enough recorded observations to draw a historical graph.
+                                            {% elif offer.chart_data.observations|length == 1 %}Only one recorded observation is available; a historical trend line cannot yet be established.
+                                            {% else %}Chart requires JavaScript to display saved observations.{% endif %}
+                                        {% else %}
+                                            {% set chart_forecast = offer.chart_data.forecasts.get(chart.horizon|int, {}) %}
+                                            {% if not chart_forecast.get("available") %}Forecast graph unavailable — {{ chart_forecast.get("reason", "No eligible saved forecast is available.") }}
+                                            {% elif not offer.chart_data.observations %}No actual history is available to connect to this saved forecast; only the dated forecast point will be shown.
+                                            {% else %}Chart requires JavaScript to display saved observations.{% endif %}
+                                        {% endif %}
+                                    </p>
+                                </div>
+                                <div class="chart-legend small text-muted mt-2">
+                                    <span><i class="chart-legend-key chart-actual-key"></i>Actual</span>
+                                    {% if chart.kind == "forecast" %}
+                                    <span><i class="chart-legend-key chart-forecast-key"></i>Saved forecast</span>
+                                    <span><i class="chart-legend-key chart-range-key"></i>Confidence range</span>
+                                    {% endif %}
+                                </div>
+                            </section>
+                        </div>
+                        {% endfor %}
+                    </div>
                 </article>
                 {% endfor %}
             {% else %}
@@ -250,8 +498,10 @@
             <h2 class="h3 mb-2" id="forecast-title">Price forecast</h2>
             {% if is_live %}
             <p class="text-muted mb-0">A forecast is unavailable because this temporary listing has no persistent price history.</p>
+            {% elif has_available_forecast|default(false) %}
+            <p class="text-success mb-0">A forecast is available for at least one retailer. See the retailer-specific estimates above.</p>
             {% else %}
-            <p class="text-muted mb-0">A forecast is not available yet. Additional regular historical observations are needed before PriceMind can assess forecast availability. No prediction or buy/wait recommendation is being shown.</p>
+            <p class="text-muted mb-0">No retailer has an available forecast yet. Additional regular historical observations may be needed. No prediction or buy/wait recommendation is being shown.</p>
             {% endif %}
         </div>
     </section>
@@ -261,35 +511,199 @@
 <script>
 (() => {
     const svgNS = "http://www.w3.org/2000/svg";
-    document.querySelectorAll("[data-history-card]").forEach((card) => {
-        const chart = card.querySelector(".price-history-chart");
-        const observations = Array.from(card.querySelectorAll(".history-observations li"), (item) => ({
-            price: Number(item.dataset.price),
-            recordedAt: item.dataset.recordedAt,
-        })).filter((item) => Number.isFinite(item.price));
-        if (!chart || !observations.length) return;
+    const currencyFormat = new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+    const dateFormat = new Intl.DateTimeFormat("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        timeZone: "UTC",
+    });
+    const parseDate = (value) => {
+        if (typeof value !== "string") return NaN;
+        const normalized = /^\d{4}-\d{2}-\d{2}$/.test(value)
+            ? `${value}T00:00:00Z`
+            : /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
+        return Date.parse(normalized);
+    };
+    const append = (parent, name, attributes = {}) => {
+        const element = document.createElementNS(svgNS, name);
+        Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+        parent.appendChild(element);
+        return element;
+    };
+    const showStatus = (panel, message) => {
+        const status = panel.querySelector("[data-chart-status]");
+        status.textContent = message;
+        status.hidden = !message;
+    };
 
-        const min = Math.min(...observations.map((item) => item.price));
-        const max = Math.max(...observations.map((item) => item.price));
-        const spread = max - min;
-        const points = observations.map((item, index) => {
-            const x = observations.length === 1 ? 304 : 30 + index * (548 / (observations.length - 1));
-            const y = spread === 0 ? 107 : 184 - ((item.price - min) / spread) * 150;
-            return { ...item, x, y, index };
-        });
-        chart.querySelector(".price-history-line").setAttribute(
-            "points", points.map((point) => `${point.x},${point.y}`).join(" ")
-        );
-        const group = chart.querySelector(".price-history-points");
-        points.forEach((point) => {
-            const circle = document.createElementNS(svgNS, "circle");
-            circle.setAttribute("cx", point.x);
-            circle.setAttribute("cy", point.y);
-            circle.setAttribute("r", "5");
-            const title = document.createElementNS(svgNS, "title");
-            title.textContent = `${point.recordedAt}: ₹${point.price.toFixed(2)}`;
-            circle.appendChild(title);
-            group.appendChild(circle);
+    document.querySelectorAll("[data-price-chart]").forEach((chartSet) => {
+        const dataElement = chartSet.parentElement.querySelector(".price-chart-data");
+        let data;
+        try {
+            data = JSON.parse(dataElement.textContent);
+        } catch (_error) {
+            chartSet.querySelectorAll(".price-chart-panel").forEach((panel) => {
+                showStatus(panel, "Chart data could not be read.");
+            });
+            return;
+        }
+
+        const observations = (Array.isArray(data.observations) ? data.observations : [])
+            .map((item) => ({
+                time: parseDate(item.date),
+                date: item.date,
+                price: Number(item.price),
+            }))
+            .filter((item) => Number.isFinite(item.time) && Number.isFinite(item.price))
+            .sort((left, right) => left.time - right.time);
+
+        chartSet.querySelectorAll(".price-chart-panel").forEach((panel) => {
+            const chart = panel.querySelector(".price-data-chart");
+            const kind = panel.dataset.chartKind;
+            const horizon = Number(panel.dataset.horizon);
+            const forecast = kind === "forecast" ? data.forecasts?.[horizon] : null;
+            if (kind === "history" && !observations.length) {
+                showStatus(
+                    panel,
+                    data.history_error
+                        ? "Price history is temporarily unavailable."
+                        : "There are not enough recorded observations to draw a historical graph."
+                );
+                return;
+            }
+            if (kind === "forecast" && !forecast?.available) {
+                showStatus(
+                    panel,
+                    `Forecast graph unavailable — ${forecast?.reason || "No eligible saved forecast is available."}`
+                );
+                return;
+            }
+
+            const targetTime = forecast ? parseDate(forecast.date) : NaN;
+            const targetPrice = forecast ? Number(forecast.price) : NaN;
+            if (forecast && (!Number.isFinite(targetTime) || !Number.isFinite(targetPrice))) {
+                showStatus(panel, "Saved forecast data is incomplete.");
+                return;
+            }
+
+            const lowerBound = forecast ? Number(forecast.lower_bound) : NaN;
+            const upperBound = forecast ? Number(forecast.upper_bound) : NaN;
+            const hasInterval = forecast
+                && Number.isFinite(lowerBound)
+                && Number.isFinite(upperBound)
+                && lowerBound > 0
+                && lowerBound <= upperBound;
+            const values = observations.map((item) => item.price);
+            if (forecast) {
+                values.push(targetPrice);
+                if (hasInterval) values.push(lowerBound, upperBound);
+            }
+            const minPrice = Math.min(...values);
+            const maxPrice = Math.max(...values);
+            const pricePadding = maxPrice === minPrice
+                ? Math.max(maxPrice * 0.05, 1)
+                : (maxPrice - minPrice) * 0.1;
+            const yMin = Math.max(0, minPrice - pricePadding);
+            const yMax = maxPrice + pricePadding;
+            const times = observations.map((item) => item.time);
+            if (forecast) times.push(targetTime);
+            let xMin = Math.min(...times);
+            let xMax = Math.max(...times);
+            if (xMax === xMin) xMax = xMin + 86400000;
+
+            const left = 78;
+            const right = 624;
+            const top = 18;
+            const bottom = 220;
+            const x = (time) => left + ((time - xMin) / (xMax - xMin)) * (right - left);
+            const y = (price) => bottom - ((price - yMin) / (yMax - yMin)) * (bottom - top);
+            const grid = chart.querySelector(".chart-grid");
+            const markers = chart.querySelector(".chart-markers");
+
+            for (let index = 0; index <= 4; index += 1) {
+                const price = yMax - ((yMax - yMin) * index / 4);
+                const yPosition = y(price);
+                append(grid, "line", {
+                    x1: left, y1: yPosition, x2: right, y2: yPosition,
+                    stroke: "#dbe3ec", "stroke-width": "1",
+                });
+                const label = append(grid, "text", {
+                    x: left - 8, y: yPosition + 4, "text-anchor": "end",
+                    fill: "#475569", "font-size": "11",
+                });
+                label.textContent = currencyFormat.format(price);
+            }
+
+            const actualLine = chart.querySelector(".chart-actual-line");
+            actualLine.setAttribute(
+                "points",
+                observations.map((item) => `${x(item.time)},${y(item.price)}`).join(" ")
+            );
+            observations.forEach((item) => {
+                const point = append(markers, "circle", {
+                    cx: x(item.time), cy: y(item.price), r: "4",
+                    fill: "#2563eb", stroke: "#fff", "stroke-width": "1.5",
+                });
+                const title = append(point, "title");
+                title.textContent = `${dateFormat.format(new Date(item.time))}: ${currencyFormat.format(item.price)}`;
+            });
+
+            if (forecast) {
+                const targetX = x(targetTime);
+                const targetY = y(targetPrice);
+                if (observations.length) {
+                    const latest = observations[observations.length - 1];
+                    chart.querySelector(".chart-forecast-line").setAttribute(
+                        "points",
+                        `${x(latest.time)},${y(latest.price)} ${targetX},${targetY}`
+                    );
+                }
+                const forecastPoint = append(markers, "circle", {
+                    cx: targetX, cy: targetY, r: "5",
+                    fill: "#fff", stroke: "#c2410c", "stroke-width": "3",
+                    "stroke-dasharray": "3 2",
+                });
+                const forecastTitle = append(forecastPoint, "title");
+                forecastTitle.textContent = `Saved ${horizon}-day forecast for ${dateFormat.format(new Date(targetTime))}: ${currencyFormat.format(targetPrice)}`;
+                if (hasInterval) {
+                    const band = chart.querySelector(".chart-confidence-band");
+                    band.setAttribute("x", targetX - 7);
+                    band.setAttribute("y", y(upperBound));
+                    band.setAttribute("width", "14");
+                    band.setAttribute("height", Math.max(3, y(lowerBound) - y(upperBound)));
+                    band.removeAttribute("hidden");
+                    const bandTitle = append(band, "title");
+                    bandTitle.textContent = `Saved confidence range: ${currencyFormat.format(lowerBound)} to ${currencyFormat.format(upperBound)}`;
+                }
+            }
+
+            const startLabel = chart.querySelector(".chart-date-start");
+            startLabel.setAttribute("x", left);
+            startLabel.setAttribute("y", "250");
+            startLabel.setAttribute("fill", "#475569");
+            startLabel.setAttribute("font-size", "11");
+            startLabel.textContent = dateFormat.format(new Date(xMin));
+            const endLabel = chart.querySelector(".chart-date-end");
+            endLabel.setAttribute("x", right);
+            endLabel.setAttribute("y", "250");
+            endLabel.setAttribute("fill", "#475569");
+            endLabel.setAttribute("font-size", "11");
+            endLabel.textContent = dateFormat.format(new Date(xMax));
+
+            chart.removeAttribute("hidden");
+            if (forecast && !observations.length) {
+                showStatus(panel, "No actual history is available to connect to this saved forecast; only the dated forecast point is shown.");
+            } else if (kind === "history" && observations.length === 1) {
+                showStatus(panel, "Only one recorded observation is available; a historical trend line cannot yet be established.");
+            } else {
+                showStatus(panel, "");
+            }
         });
     });
 })();

@@ -30,9 +30,15 @@
                     <li class="nav-item">
                         <a class="nav-link" href="{{ url_for('today_best_deals') }}">Today's Best Deals</a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{{ url_for('local_quick_buy') }}">Local Quick Buy</a>
+                    </li>
                     {% if session.get('user_id') %}
                         <li class="nav-item">
                             <a class="nav-link" href="{{ url_for('dashboard') }}">Dashboard</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="{{ url_for('shop_register') }}">Shop portal</a>
                         </li>
                         <li class="nav-item">
                             <span class="nav-link text-muted small">Hi, {{ session.get('username') }}</span>
@@ -73,5 +79,6 @@
     </footer>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{{ url_for('static', filename='js/local_quick_buy.js') }}" defer></script>
 </body>
 </html>

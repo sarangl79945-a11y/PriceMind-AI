@@ -197,12 +197,20 @@ class DataBlueService:
 
         if price is None:
             return None
+        original_price = self._parse_price(
+            product.get("original_price")
+            or product.get("list_price")
+            or product.get("mrp")
+        )
+        if original_price is not None and original_price <= price:
+            original_price = None
 
         return {
             "product_name": title,
             "brand": product.get("brand"),
             "store_name": "Amazon",
             "price": price,
+            "original_price": original_price,
             "currency": product.get("currency", "INR"),
             "product_url": product.get("url"),
             "image_url": product.get("image_url"),
@@ -228,12 +236,20 @@ class DataBlueService:
 
         if price is None:
             return None
+        original_price = self._parse_price(
+            product.get("original_price")
+            or product.get("list_price")
+            or product.get("mrp")
+        )
+        if original_price is not None and original_price <= price:
+            original_price = None
 
         return {
             "product_name": title,
             "brand": product.get("brand"),
             "store_name": "Flipkart",
             "price": price,
+            "original_price": original_price,
             "currency": product.get("currency", "INR"),
             "product_url": product.get("url"),
             "image_url": (

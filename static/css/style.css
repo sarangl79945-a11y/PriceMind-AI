@@ -162,15 +162,60 @@ body {
     color: #0f172a;
 }
 
-.price-history-visual {
-    overflow: hidden;
-    border-radius: 0.75rem;
-    background: linear-gradient(180deg, #fff, #f8fafc);
+.price-chart-panel {
+    min-width: 0;
 }
 
-.price-history-chart {
+.price-history-visual {
+    border-radius: 0.75rem;
+    background: linear-gradient(180deg, #fff, #f8fafc);
+    overflow: hidden;
+}
+
+.price-data-chart {
     display: block;
-    min-height: 150px;
+    min-height: 190px;
+}
+
+.price-data-chart[hidden],
+.chart-status[hidden] {
+    display: none;
+}
+
+.chart-grid text,
+.chart-date-start,
+.chart-date-end {
+    font-family: inherit;
+}
+
+.chart-status {
+    min-height: 1.5rem;
+    padding: 0.5rem 0.75rem;
+}
+
+.chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.chart-legend-key {
+    display: inline-block;
+    width: 1rem;
+    margin: 0 0.35rem 0.15rem 0;
+    vertical-align: middle;
+    border-top: 3px solid #2563eb;
+}
+
+.chart-forecast-key {
+    border-top: 3px dashed #c2410c;
+}
+
+.chart-range-key {
+    width: 0.75rem;
+    height: 0.75rem;
+    border: 1px solid #c2410c;
+    background: rgb(249 115 22 / 18%);
 }
 
 .forecast-status {

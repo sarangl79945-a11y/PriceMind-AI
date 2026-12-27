@@ -5,6 +5,50 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+STORE_METADATA_COLUMNS = {
+    "store_type": {
+        "definition": "VARCHAR(50) NULL",
+        "column_type": "varchar(50)",
+        "is_nullable": "YES",
+        "default": None,
+    },
+    "supported_categories": {
+        "definition": "TEXT NULL",
+        "column_type": "text",
+        "is_nullable": "YES",
+        "default": None,
+    },
+    "store_status": {
+        "definition": "ENUM('Active','Planned','Temporarily unavailable','Disabled') NOT NULL DEFAULT 'Planned'",
+        "column_type": "enum('Active','Planned','Temporarily unavailable','Disabled')",
+        "is_nullable": "NO",
+        "default": "Planned",
+    },
+    "price_data_source": {
+        "definition": "VARCHAR(100) NULL",
+        "column_type": "varchar(100)",
+        "is_nullable": "YES",
+        "default": None,
+    },
+    "last_price_update": {
+        "definition": "DATETIME NULL",
+        "column_type": "datetime",
+        "is_nullable": "YES",
+        "default": None,
+    },
+    "data_availability": {
+        "definition": "ENUM('Available','Unavailable') NOT NULL DEFAULT 'Unavailable'",
+        "column_type": "enum('Available','Unavailable')",
+        "is_nullable": "NO",
+        "default": "Unavailable",
+    },
+}
+
+_STORE_METADATA_COLUMN_SQL = ",\n".join(
+    f"            {name} {spec['definition']}"
+    for name, spec in STORE_METADATA_COLUMNS.items()
+)
+
 
 def get_db_connection():
     """Connect to the PriceMind AI MySQL database."""
@@ -40,12 +84,13 @@ def create_tables():
         """,
 
         # 2. Online stores
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS stores (
             store_id INT AUTO_INCREMENT PRIMARY KEY,
             store_name VARCHAR(100) NOT NULL UNIQUE,
             website_url VARCHAR(255),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+{_STORE_METADATA_COLUMN_SQL}
         )
         """,
 
@@ -91,6 +136,7 @@ def create_tables():
             product_id INT NOT NULL,
             store_id INT NOT NULL,
             price DECIMAL(10, 2) NOT NULL,
+            original_price DECIMAL(10, 2) NULL,
             recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 
             FOREIGN KEY (product_id)

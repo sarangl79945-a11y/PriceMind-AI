@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block title %}{{ shop.shop_name }} | Local Quick Buy{% endblock %}
+
+{% block content %}
+<section class="container py-4" aria-labelledby="local-shop-title">
+    <a class="btn btn-outline-secondary mb-3" href="{{ url_for('local_quick_buy') }}">Local Quick Buy</a>
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-body p-4">
+            <h1 class="h2" id="local-shop-title">{{ shop.shop_name }}</h1>
+            <p class="mb-1">{{ shop.address_line }}{% if shop.area %}, {{ shop.area }}{% endif %}, {{ shop.city }}{% if shop.state %}, {{ shop.state }}{% endif %} {{ shop.postal_code }}</p>
+            <p class="mb-0">
+                {% if shop.contact_phone %}<a href="tel:{{ shop.contact_phone }}">{{ shop.contact_phone }}</a>{% endif %}
+                {% if shop.contact_email %} · <a href="mailto:{{ shop.contact_email }}">{{ shop.contact_email }}</a>{% endif %}
+            </p>
+        </div>
+    </div>
+    <section class="card border-0 shadow-sm" aria-labelledby="shop-inventory-title">
+        <div class="card-body p-4">
+            <h2 class="h4 mb-3" id="shop-inventory-title">Listed products</h2>
+            {% if shop.inventory %}
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead><tr><th>Product</th><th>Local price</th><th>Stock</th></tr></thead>
+                    <tbody>
+                        {% for item in shop.inventory %}
+                        <tr>
+                            <th scope="row">{{ item.product_name }}{% if item.brand %}<small class="d-block text-muted">{{ item.brand }}</small>{% endif %}</th>
+                            <td>₹{{ "%.2f"|format(item.local_price) }}</td>
+                            <td>{{ item.stock_label }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="text-muted mb-0">This shop has not listed any products yet.</p>
+            {% endif %}
+        </div>
+    </section>
+</section>
+{% endblock %}

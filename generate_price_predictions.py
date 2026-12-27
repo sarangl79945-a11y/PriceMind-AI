@@ -33,7 +33,12 @@ def main(argv=None, service_factory=PriceForecastService):
         summary.get("pairs", 0), summary.get("generated", 0), summary.get("existing", 0),
         summary.get("skipped", 0), summary.get("errors", 0),
     )
-    return 1 if summary.get("errors", 0) else 0
+    if summary.get("errors", 0):
+        logger.error(
+            "Forecast batch committed with isolated failures; see pair-specific service logs"
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}Register a Local Shop | PriceMind AI{% endblock %}
+
+{% block content %}
+<section class="container py-4" aria-labelledby="shop-register-title">
+    <div class="card border-0 shadow-sm">
+        <div class="card-body p-4 p-lg-5">
+            <p class="text-uppercase text-primary small fw-semibold mb-1">Local Quick Buy</p>
+            <h1 class="h2 mb-2" id="shop-register-title">Register your shop</h1>
+            <p class="text-muted">Your account can manage only the shop registered to it. Use accurate shop details and keep stock up to date.</p>
+            {% if form_error %}<div class="alert alert-danger" role="alert">{{ form_error }}</div>{% endif %}
+            <form method="post" action="{{ url_for('shop_register') }}" class="row g-3">
+                <input type="hidden" name="local_shop_csrf_token" value="{{ local_shop_csrf_token() }}">
+                <div class="col-12 col-md-6">
+                    <label class="form-label" for="shop-name">Shop name</label>
+                    <input class="form-control" id="shop-name" name="shop_name" maxlength="150" required>
+                </div>
+                <div class="col-12 col-md-6">
+                    <label class="form-label" for="contact-phone">Contact phone</label>
+                    <input class="form-control" id="contact-phone" name="contact_phone" maxlength="30" required>
+                </div>
+                <div class="col-12">
+                    <label class="form-label" for="address-line">Street address</label>
+                    <input class="form-control" id="address-line" name="address_line" maxlength="255" required>
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label" for="area">Area or locality</label>
+                    <input class="form-control" id="area" name="area" maxlength="120">
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label" for="city">City</label>
+                    <input class="form-control" id="city" name="city" maxlength="120" required>
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label" for="state">State</label>
+                    <input class="form-control" id="state" name="state" maxlength="100">
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label" for="postal-code">PIN code</label>
+                    <input class="form-control" id="postal-code" name="postal_code" maxlength="20" required>
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label" for="contact-email">Contact email (optional)</label>
+                    <input class="form-control" id="contact-email" name="contact_email" type="email" maxlength="150">
+                </div>
+                <div class="col-12 col-md-4">
+                    <span class="form-label d-block">Map location (optional)</span>
+                    <div class="row g-2">
+                        <div class="col"><input class="form-control" name="latitude" aria-label="Latitude" placeholder="Latitude"></div>
+                        <div class="col"><input class="form-control" name="longitude" aria-label="Longitude" placeholder="Longitude"></div>
+                    </div>
+                    <small class="text-muted">Both coordinates are required to calculate distances.</small>
+                </div>
+                <div class="col-12">
+                    <button class="btn btn-primary" type="submit">Register shop</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</section>
+{% endblock %}

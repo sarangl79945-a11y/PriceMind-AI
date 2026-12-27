@@ -13,10 +13,37 @@
 
 </section>
 
+<section class="features px-0 py-3" id="product-search" aria-labelledby="product-search-title">
+    <div class="feature-card mx-auto" style="max-width: 760px;">
+        <h2 class="section-title h3 mb-2" id="product-search-title">Search Products &amp; Compare Prices</h2>
+        <p class="text-center text-muted mb-4">
+            Enter a product name to search available providers and retailer listings. Images, prices, official links,
+            forecasts, and recommendations appear when supported data is available.
+        </p>
+        <form id="product-search-form" class="search-box"
+              action="{{ url_for('search_products') }}"
+              method="GET"
+              onsubmit="const button = this.querySelector('button[type=submit]'); button.disabled = true; button.querySelector('.search-button-label').textContent = 'Searching…'; button.querySelector('.search-spinner').classList.remove('d-none');">
+            <input type="search" name="query" maxlength="200"
+                   placeholder="Search for a product (e.g. iPhone 15, Galaxy S24)..."
+                   aria-label="Product name" required>
+            <button type="submit">
+                <span class="search-button-label">Search</span>
+                <span class="spinner-border spinner-border-sm ms-2 d-none search-spinner" role="status">
+                    <span class="visually-hidden">Searching...</span>
+                </span>
+            </button>
+        </form>
+    </div>
+</section>
+
+<details class="mx-auto mb-4" style="max-width: 760px;">
+    <summary class="btn btn-link px-0">Need to track or add a product manually?</summary>
 <section class="features px-0 py-3" id="manual-price-tracking">
-    <h2 class="section-title">Track a Product Price</h2>
+    <h2 class="section-title">Manual Price Tracking</h2>
     <p class="text-center text-muted mb-4">
-        Add a retailer product page and save its price manually when automatic extraction is unavailable.
+        This separate workflow keeps manual product and retailer-price tracking available. The product search above
+        does not require image or retailer URLs.
     </p>
     <div class="feature-card mx-auto" style="max-width: 720px;">
         <form action="{{ url_for('manual_products') }}" method="POST">
@@ -272,6 +299,8 @@
 })();
 </script>
 
+ </details>
+
 <section id="features" class="features px-0 py-3">
     <h2 class="section-title">Why Choose PriceMind AI?</h2>
 
@@ -311,26 +340,6 @@
             <h3>Personal Dashboard</h3>
             <p>Save your favorite products and manage all your tracked deals in one place.</p>
         </div>
-    </div>
-</section>
-<section class="features px-0 py-4" id="backup-product-search">
-    <div class="feature-card mx-auto" style="max-width: 760px;">
-        <h2 class="section-title h3 mb-2">Backup Product Search</h2>
-        <p class="text-center text-muted mb-4">Search for a product when you do not have a retailer product URL.</p>
-        <form class="search-box"
-              action="{{ url_for('search_products') }}"
-              method="POST"
-              onsubmit="const button = this.querySelector('button[type=submit]'); button.disabled = true; button.querySelector('.search-button-label').textContent = 'Searching…'; button.querySelector('.search-spinner').classList.remove('d-none');">
-            <input type="text" name="query"
-                   placeholder="Search for a product (e.g. iPhone 15, Galaxy S24)..."
-                   aria-label="Search for a product" required>
-            <button type="submit">
-                <span class="search-button-label">Search</span>
-                <span class="spinner-border spinner-border-sm ms-2 d-none search-spinner" role="status">
-                    <span class="visually-hidden">Searching...</span>
-                </span>
-            </button>
-        </form>
     </div>
 </section>
 {% endblock %}

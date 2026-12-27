@@ -25,7 +25,7 @@ _VARIANT_WORDS = {
 }
 _STOP_WORDS = {"a", "an", "and", "for", "in", "of", "on", "the", "with"}
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
-_UNIT_JOIN_RE = re.compile(r"(\d)\s+(gb|tb|mah|mp|hz|inch|inches)\b", re.I)
+_UNIT_JOIN_RE = re.compile(r"(\d+)\s+(gb|tb|mah|mp|hz|inch|inches)\b", re.I)
 
 _ELIGIBLE_SQL = """
     SELECT p.product_id, p.product_name, p.brand, p.category,
@@ -146,13 +146,24 @@ class PriceHistoryCollector:
                         product_id, store_id,
                     )
                     continue
+                original_price = _valid_original_price(
+                    price,
+                    candidate.get("original_price"),
+                )
 
                 cursor.execute(
                     """INSERT INTO price_history
-                       (product_id, store_id, price, tracking_source, collection_run_id)
-                       VALUES (%s, %s, %s, 'automatic', %s)
+                       (product_id, store_id, price, original_price,
+                        tracking_source, collection_run_id)
+                       VALUES (%s, %s, %s, %s, 'automatic', %s)
                        ON DUPLICATE KEY UPDATE history_id = history_id""",
-                    (product_id, store_id, price, run_id),
+                    (
+                        product_id,
+                        store_id,
+                        price,
+                        original_price,
+                        run_id,
+                    ),
                 )
                 counts["collected"] += cursor.rowcount == 1
 
@@ -187,6 +198,11 @@ def _retailer_integration(association):
         if resolved:
             return resolved
     return None
+
+
+def supports_scheduled_collection(store_name):
+    """Return whether the scheduled collector has an integration for a retailer."""
+    return _retailer_integration({"store_name": store_name}) is not None
 
 
 def _select_candidate(results, product_name, brand, retailer_name):
@@ -250,3 +266,12 @@ def _valid_price(value):
     if not price.is_finite() or price <= 0 or price > Decimal("99999999.99"):
         return None
     return price.quantize(Decimal("0.01"))
+
+
+def _valid_original_price(selling_price, value):
+    if selling_price is None or selling_price <= 0:
+        return None
+    original_price = _valid_price(value)
+    if original_price is None or original_price <= selling_price:
+        return None
+    return original_price
