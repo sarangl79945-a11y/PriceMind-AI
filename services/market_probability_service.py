@@ -66,11 +66,41 @@ def build_market_probability_outlook(product_id, offers, histories, *, as_of=Non
         )
         for horizon in HORIZONS
     }
+    all_history_points = [
+        point
+        for points in history_by_store.values()
+        for point in points
+    ]
+    latest_observation_at = max(
+        (point["recorded_at"] for point in all_history_points),
+        default=None,
+    )
+    freshness_days = (
+        round(max(0.0, (now - latest_observation_at).total_seconds() / 86400), 2)
+        if latest_observation_at is not None
+        else None
+    )
     return {
         "product_id": product_id,
         "horizons": outlooks,
         "available": any(item["available"] for item in outlooks.values()),
         "indicators": _market_indicators(history_by_store, now),
+        "data_summary": {
+            "total_observation_count": len(all_history_points),
+            "retailer_count": len(current_by_store),
+            "history_retailer_count": len(history_by_store),
+            "latest_observation_at": (
+                latest_observation_at.strftime("%Y-%m-%d %H:%M")
+                if latest_observation_at is not None
+                else None
+            ),
+            "freshness_days": freshness_days,
+            "is_fresh": freshness_days is not None and freshness_days <= _MAX_CURRENT_AGE_DAYS,
+        },
+        "disclaimer": (
+            "Market probabilities are statistical estimates based on recent retailer price "
+            "movements and historical backtest calibration, not guaranteed outcomes."
+        ),
     }
 
 
@@ -194,6 +224,13 @@ def _horizon_outlook(horizon, now, current_by_store, history_by_store, series_by
         current["recorded_at"] for current in current_by_store.values()
     )
     last_updated = max(evidence_times) if evidence_times else None
+    sample_observation_count = sum(
+        len([
+            p for p in points
+            if (now - timedelta(days=horizon)) <= p["recorded_at"] <= now
+        ])
+        for points in series_by_store.values()
+    )
     return {
         "available": True,
         "probabilities": probabilities,
@@ -204,6 +241,17 @@ def _horizon_outlook(horizon, now, current_by_store, history_by_store, series_by
         ),
         "factors": factors,
         "last_updated": last_updated.strftime("%Y-%m-%d %H:%M") if last_updated else None,
+        "sample_size": sample_observation_count,
+        "freshness_days": (
+            round(max(0.0, (now - last_updated).total_seconds() / 86400), 2)
+            if last_updated
+            else None
+        ),
+        "explanation": (
+            "Calculated by weighting each retailer's recent directional movement by "
+            "tracking source quality, recency, sample count, and volatility, combined "
+            "with a chronologically calibrated historical prior (never guaranteed outcomes)."
+        ),
         "method": (
             "Chronologically backtested market-signal estimate"
             if can_use_calibration

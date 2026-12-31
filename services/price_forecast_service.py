@@ -10,15 +10,16 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from database import get_db_connection
+from services import price_forecast_arima as arima
 from services import price_forecast_random_forest as random_forest
 from services import price_forecast_xgboost as xgboost
 
 logger = logging.getLogger(__name__)
 
-HORIZONS = (7, 30)
-MIN_OBSERVATIONS = {7: 30, 30: 90}
-COVERAGE_DAYS = {7: 35, 30: 105}
-MIN_TRAINING = {7: 14, 30: 30}
+HORIZONS = (7, 15, 30)
+MIN_OBSERVATIONS = {7: 30, 15: 50, 30: 90}
+COVERAGE_DAYS = {7: 35, 15: 55, 30: 105}
+MIN_TRAINING = {7: 14, 15: 20, 30: 30}
 MIN_BACKTEST_ORIGINS = 5
 MAX_COLLECTION_GAP_DAYS = 3
 MAX_STALENESS_DAYS = 2
@@ -222,6 +223,7 @@ def load_dashboard_forecasts(product_id, store_ids, as_of=None, connection_facto
         connection = (connection_factory or get_db_connection)()
         cursor = connection.cursor(dictionary=True)
         store_placeholders = ", ".join(["%s"] * len(stores))
+        horizon_placeholders = ", ".join(["%s"] * len(HORIZONS))
         cursor.execute(
             f"""SELECT store_id, horizon_days, forecast_origin_date, predicted_price,
                       prediction_date, lower_bound, upper_bound,
@@ -230,9 +232,9 @@ def load_dashboard_forecasts(product_id, store_ids, as_of=None, connection_facto
                       backtest_origin_count, created_at
                FROM price_predictions
                WHERE product_id = %s AND store_id IN ({store_placeholders})
-                 AND horizon_days IN (7, 30) AND forecast_origin_date IS NOT NULL
+                 AND horizon_days IN ({horizon_placeholders}) AND forecast_origin_date IS NOT NULL
                ORDER BY forecast_origin_date DESC, created_at DESC""",
-            (product_id, *stores),
+            (product_id, *stores, *HORIZONS),
         )
         saved = {}
         for row in cursor.fetchall() or []:
@@ -363,6 +365,12 @@ def _forecast_series(rows, horizon_days, as_of=None, *, evaluate_random_forest):
     )
 
     latest = observations[-1]
+    ses_metrics = backtest.get("model_metrics") if isinstance(backtest, dict) else None
+    ses_baseline_metrics = (
+        backtest.get("baseline_metrics", {}).get(baseline_name)
+        if isinstance(backtest, dict) and isinstance(backtest.get("baseline_metrics"), dict)
+        else None
+    )
     selected = {
         "predicted_price": simple_exponential_smoothing(
             [item["price"] for item in observations], MODEL_ALPHA
@@ -370,13 +378,18 @@ def _forecast_series(rows, horizon_days, as_of=None, *, evaluate_random_forest):
         "errors": errors,
         "model_name": f"simple_exponential_smoothing_alpha_{MODEL_ALPHA}",
         "model_mae": model_mae,
+        "model_rmse": ses_metrics.get("rmse") if isinstance(ses_metrics, dict) else None,
+        "model_mape_pct": ses_metrics.get("mape_pct") if isinstance(ses_metrics, dict) else None,
         "baseline_name": baseline_name,
         "baseline_mae": baseline_mae,
+        "baseline_rmse": ses_baseline_metrics.get("rmse") if isinstance(ses_baseline_metrics, dict) else None,
+        "baseline_mape_pct": ses_baseline_metrics.get("mape_pct") if isinstance(ses_baseline_metrics, dict) else None,
         "origin_count": len(errors),
     }
 
     candidate_error = None
     candidate = None
+    arima_eval = None
     eligible_candidates = []
     best_baseline_name = None
     selected_candidate_name = None
@@ -393,7 +406,7 @@ def _forecast_series(rows, horizon_days, as_of=None, *, evaluate_random_forest):
             )
             if _xgboost_beats_references(candidate):
                 eligible_candidates.append(
-                    ("xgboost", xgboost, xgboost.XGBoostIneligibleError)
+                    ("xgboost", xgboost, xgboost.XGBoostIneligibleError, candidate, best_baseline_name)
                 )
             if _random_forest_beats_references(candidate):
                 eligible_candidates.append(
@@ -401,36 +414,53 @@ def _forecast_series(rows, horizon_days, as_of=None, *, evaluate_random_forest):
                         "random_forest",
                         random_forest,
                         random_forest.RandomForestIneligibleError,
+                        candidate,
+                        best_baseline_name,
                     )
                 )
 
-            for model_name, predictor, ineligible_error in eligible_candidates:
-                try:
-                    predicted_price = predictor.predict_price(
-                        observations, horizon_days
-                    )
-                except ineligible_error as error:
-                    candidate_error = (
-                        f"{model_name.replace('_', ' ').title()} is ineligible "
-                        f"({error})"
-                    )
-                    logger.info(
-                        "Forecast candidate skipped model=%s horizon=%s: %s",
-                        model_name,
-                        horizon_days,
-                        error,
-                    )
-                    continue
+        arima_eval = _evaluate_arima_candidate(observations, horizon_days)
+        if _arima_beats_references(arima_eval, candidate):
+            arima_baseline = min(
+                ("last_observed_price", "moving_average_7_observations"),
+                key=lambda name: arima_eval["models"][name]["metrics"]["mae"],
+            )
+            eligible_candidates.append(
+                ("arima", arima, arima.ARIMAIneligibleError, arima_eval, arima_baseline)
+            )
+            eligible_candidates.sort(
+                key=lambda item: _finite_decimal(
+                    item[3]["models"][item[0]]["metrics"]["mae"]
+                ) or Decimal("Infinity")
+            )
 
-                selected = _selected_candidate_forecast(
-                    candidate,
+        for model_name, predictor, ineligible_error, eval_source, eval_baseline in eligible_candidates:
+            try:
+                predicted_price = predictor.predict_price(
+                    observations, horizon_days
+                )
+            except ineligible_error as error:
+                candidate_error = (
+                    f"{model_name.replace('_', ' ').title()} is ineligible "
+                    f"({error})"
+                )
+                logger.info(
+                    "Forecast candidate skipped model=%s horizon=%s: %s",
                     model_name,
-                    predicted_price,
                     horizon_days,
-                    best_baseline_name,
+                    error,
                 )
-                selected_candidate_name = model_name
-                break
+                continue
+
+            selected = _selected_candidate_forecast(
+                eval_source,
+                model_name,
+                predicted_price,
+                horizon_days,
+                eval_baseline,
+            )
+            selected_candidate_name = model_name
+            break
 
     if selected["model_name"].startswith("simple_exponential_smoothing") and not smoothing_is_eligible:
         reason = "Exponential smoothing did not outperform the baseline by at least 5% in backtesting."
@@ -477,7 +507,7 @@ def _forecast_series(rows, horizon_days, as_of=None, *, evaluate_random_forest):
                     selected,
                 )
         if (
-            selected_candidate_name in {"xgboost", "random_forest"}
+            selected_candidate_name in {"xgboost", "random_forest", "arima"}
             and smoothing_is_eligible
             and not _forecast_values_fit_decimal_10_2(forecast)
         ):
@@ -515,6 +545,7 @@ def _selected_candidate_forecast(
     evaluation, model_name, predicted_price, horizon_days, baseline_name
 ):
     model = evaluation["models"][model_name]
+    baseline = evaluation["models"][baseline_name]
     return {
         "predicted_price": predicted_price,
         "errors": [
@@ -523,10 +554,82 @@ def _selected_candidate_forecast(
         ],
         "model_name": f"{model_name}_direct_{horizon_days}d",
         "model_mae": model["metrics"]["mae"],
+        "model_rmse": model["metrics"].get("rmse"),
+        "model_mape_pct": model["metrics"].get("mape_pct"),
         "baseline_name": baseline_name,
-        "baseline_mae": evaluation["models"][baseline_name]["metrics"]["mae"],
+        "baseline_mae": baseline["metrics"]["mae"],
+        "baseline_rmse": baseline["metrics"].get("rmse"),
+        "baseline_mape_pct": baseline["metrics"].get("mape_pct"),
         "origin_count": len(evaluation["origins"]),
     }
+
+
+def _evaluate_arima_candidate(observations, horizon_days):
+    min_training_observations = max(
+        MIN_TRAINING[horizon_days],
+        arima.minimum_training_observations(horizon_days),
+    )
+    origins = _build_chronological_origins(
+        observations,
+        horizon_days,
+        min_training_observations=min_training_observations,
+    )
+    if len(origins) < MIN_BACKTEST_ORIGINS:
+        return None
+    predictors = {
+        "simple_exponential_smoothing": lambda training, horizon: (
+            simple_exponential_smoothing(
+                [item["price"] for item in training], MODEL_ALPHA
+            )
+        ),
+        "last_observed_price": lambda training, horizon: last_observed_baseline(
+            [item["price"] for item in training]
+        ),
+        "moving_average_7_observations": lambda training, horizon: (
+            moving_average_baseline([item["price"] for item in training])
+        ),
+        "arima": arima.predict_price,
+    }
+    evaluation = _evaluate_chronological_models(
+        observations,
+        horizon_days,
+        predictors,
+        min_training_observations=min_training_observations,
+        ineligible_errors=(arima.ARIMAIneligibleError,),
+    )
+    return evaluation if len(evaluation["origins"]) >= MIN_BACKTEST_ORIGINS else None
+
+
+def _arima_beats_references(arima_evaluation, candidate_evaluation=None):
+    if not isinstance(arima_evaluation, dict):
+        return False
+    models = arima_evaluation.get("models") or {}
+    if "arima" not in models:
+        return False
+    arima_mae = _finite_decimal(models["arima"]["metrics"].get("mae"))
+    references = [
+        _finite_decimal(models[name]["metrics"].get("mae"))
+        for name in (
+            "simple_exponential_smoothing",
+            "last_observed_price",
+            "moving_average_7_observations",
+        )
+    ]
+    if isinstance(candidate_evaluation, dict):
+        cand_models = candidate_evaluation.get("models") or {}
+        for name in ("random_forest", "xgboost"):
+            if name in cand_models:
+                val = _finite_decimal(cand_models[name]["metrics"].get("mae"))
+                if val is not None and val > 0:
+                    references.append(val)
+    if (
+        arima_mae is None
+        or arima_mae < 0
+        or any(value is None or value <= 0 for value in references)
+    ):
+        return False
+    required_mae = Decimal("1") - MIN_RELATIVE_IMPROVEMENT
+    return all(arima_mae <= value * required_mae for value in references)
 
 
 def _evaluate_candidate_models(observations, horizon_days):
@@ -627,6 +730,10 @@ def _build_forecast_payload(horizon_days, latest, observation_count, selected):
     errors = selected["errors"]
     low_error = _quantile(errors, Decimal("0.10"))
     high_error = _quantile(errors, Decimal("0.90"))
+    model_rmse = _finite_decimal(selected.get("model_rmse"))
+    model_mape = _finite_decimal(selected.get("model_mape_pct"))
+    baseline_rmse = _finite_decimal(selected.get("baseline_rmse"))
+    baseline_mape = _finite_decimal(selected.get("baseline_mape_pct"))
     return {
         "horizon_days": horizon_days,
         "origin_date": latest["date"],
@@ -644,10 +751,14 @@ def _build_forecast_payload(horizon_days, latest, observation_count, selected):
         "backtest_mae": selected["model_mae"].quantize(
             _CENT, rounding=ROUND_HALF_UP
         ),
+        "backtest_rmse": model_rmse.quantize(_CENT, rounding=ROUND_HALF_UP) if model_rmse is not None else None,
+        "backtest_mape_pct": model_mape.quantize(_CENT, rounding=ROUND_HALF_UP) if model_mape is not None else None,
         "baseline_model_name": selected["baseline_name"],
         "baseline_mae": selected["baseline_mae"].quantize(
             _CENT, rounding=ROUND_HALF_UP
         ),
+        "baseline_rmse": baseline_rmse.quantize(_CENT, rounding=ROUND_HALF_UP) if baseline_rmse is not None else None,
+        "baseline_mape_pct": baseline_mape.quantize(_CENT, rounding=ROUND_HALF_UP) if baseline_mape is not None else None,
         "backtest_origin_count": selected["origin_count"],
     }
 
@@ -694,7 +805,7 @@ def _build_chronological_origins(
 ):
     """Build ordered, leakage-free backtest folds using the current origin rules."""
     if horizon_days not in HORIZONS:
-        raise ValueError("horizon_days must be 7 or 30")
+        raise ValueError("horizon_days must be 7, 15, or 30")
     if (
         isinstance(min_training_observations, bool)
         or not isinstance(min_training_observations, int)

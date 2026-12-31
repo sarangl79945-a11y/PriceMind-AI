@@ -64,6 +64,9 @@
             {% if product.store_name %}
             <p class="mb-1">Store: {{ product.store_name }}</p>
             {% endif %}
+            {% if product.get("availability") %}
+            <p class="small text-muted mb-1">Availability: {{ product.availability }}</p>
+            {% endif %}
             {% if product.search_provider %}
             <p class="small mb-1"><span class="badge text-bg-secondary">{{ product.search_provider }}</span></p>
             {% endif %}
@@ -75,6 +78,9 @@
             {% if product.price is not none %}
             <h2 class="text-primary mt-3 fw-bold">
                 ₹{{ "%.2f"|format(product.price) }}
+                {% if product.retailer_prices|length > 1 %}
+                <span class="badge text-bg-success fs-6 align-middle ms-1">Lowest</span>
+                {% endif %}
             </h2>
             {% if product.discount_percentage is not none %}
             <p class="text-muted mb-0">Recorded original price: ₹{{ "%.2f"|format(product.original_price) }}</p>

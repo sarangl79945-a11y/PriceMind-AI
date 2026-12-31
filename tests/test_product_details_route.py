@@ -880,6 +880,56 @@ class ProductDetailsRouteTests(unittest.TestCase):
         self.assertIn(b"Forecast unavailable", details.data)
         self.assertFalse(any("INSERT INTO products" in str(call) for call in cursor.execute.call_args_list))
 
+    @patch("app.analyze_price_history")
+    @patch("app.get_db_connection")
+    def test_renders_historical_discount_analytics_and_chart_data(self, get_connection, analyze):
+        connection, _ = self._mock_product_database(
+            {"product_id": 7, "product_name": "Example Phone", "brand": "Example",
+             "category": "Phones", "image_url": None},
+            [self._offer(2, "Amazon", 750, original_price=1000)],
+        )
+        get_connection.return_value = connection
+        history = self._history(2, 750)
+        history["observations"][0]["original_price"] = Decimal("1000")
+        history["observations"][0]["discount_percentage"] = Decimal("25.00")
+        history["observations"][1]["original_price"] = Decimal("1000")
+        history["observations"][1]["discount_percentage"] = Decimal("24.00")
+        history["discount_summary"] = {
+            "verified_discount_count": 2,
+            "current_original_price": Decimal("1000"),
+            "current_discount_percentage": Decimal("24.00"),
+            "average_discount_percentage": Decimal("24.50"),
+            "highest_discount_percentage": Decimal("25.00"),
+            "lowest_discount_percentage": Decimal("24.00"),
+            "discount_trend": "Decreasing",
+            "discount_change_pp": Decimal("-1.00"),
+            "comparison_to_average_pp": Decimal("-0.50"),
+            "comparison_label": "In line with historical average",
+            "is_unusually_high": False,
+            "unusually_high_available": False,
+            "unusually_high_reason": "At least 5 verified discount observations are required.",
+        }
+        analyze.return_value = history
+
+        response = self.client.get("/products/7")
+        page = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Historical discount analytics", page)
+        self.assertIn("24.50%", page)
+        self.assertIn("25.00% / 24.00%", page)
+        self.assertIn("Historical discounts (%)", page)
+        self.assertIn("Market Trend Indicators", page)
+        chart_payload = re.search(
+            r'<script type="application/json" class="price-chart-data">(.*?)</script>',
+            page,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(chart_payload)
+        parsed = json.loads(chart_payload.group(1))
+        self.assertEqual(len(parsed["discount_observations"]), 2)
+        self.assertEqual(parsed["discount_observations"][0]["discount_percentage"], "25.00")
+
 
 if __name__ == "__main__":
     unittest.main()

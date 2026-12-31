@@ -188,6 +188,19 @@ class DataBlueService:
             return None
 
     # ---------------------------------------------------------
+    # Normalize original/MRP price helper
+    # ---------------------------------------------------------
+    def _extract_valid_original_price(self, product: Dict, selling_price: float):
+        original_price = self._parse_price(
+            product.get("original_price")
+            or product.get("list_price")
+            or product.get("mrp")
+        )
+        if original_price is not None and original_price <= selling_price:
+            return None
+        return original_price
+
+    # ---------------------------------------------------------
     # Normalize Amazon product
     # ---------------------------------------------------------
     def _normalize_amazon(self, product: Dict):
@@ -195,18 +208,12 @@ class DataBlueService:
         title = product.get("title")
         price = self._parse_price(product.get("price"))
 
-        if price is None:
+        if not title or not str(title).strip() or price is None:
             return None
-        original_price = self._parse_price(
-            product.get("original_price")
-            or product.get("list_price")
-            or product.get("mrp")
-        )
-        if original_price is not None and original_price <= price:
-            original_price = None
+        original_price = self._extract_valid_original_price(product, price)
 
         return {
-            "product_name": title,
+            "product_name": str(title).strip(),
             "brand": product.get("brand"),
             "store_name": "Amazon",
             "price": price,
@@ -234,18 +241,12 @@ class DataBlueService:
 
         price = self._parse_price(price_value)
 
-        if price is None:
+        if not title or not str(title).strip() or price is None:
             return None
-        original_price = self._parse_price(
-            product.get("original_price")
-            or product.get("list_price")
-            or product.get("mrp")
-        )
-        if original_price is not None and original_price <= price:
-            original_price = None
+        original_price = self._extract_valid_original_price(product, price)
 
         return {
-            "product_name": title,
+            "product_name": str(title).strip(),
             "brand": product.get("brand"),
             "store_name": "Flipkart",
             "price": price,
@@ -256,6 +257,7 @@ class DataBlueService:
                 product.get("image")
                 or product.get("image_url")
             ),
+            "availability": product.get("availability"),
             "source_provider": "DataBlue",
             "last_updated": None,
         }
@@ -268,21 +270,19 @@ class DataBlueService:
         price = self._parse_price(
             product.get("price_value", product.get("price"))
         )
-        if not title or price is None:
+        if not title or not str(title).strip() or price is None:
             return None
+        original_price = self._extract_valid_original_price(product, price)
         return {
-            "product_name": title,
+            "product_name": str(title).strip(),
             "brand": product.get("brand"),
             "store_name": "AJIO",
             "price": price,
-            "original_price": self._parse_price(
-                product.get("original_price")
-                or product.get("list_price")
-                or product.get("mrp")
-            ),
+            "original_price": original_price,
             "currency": product.get("currency", "INR"),
             "product_url": product.get("url") or product.get("product_url"),
             "image_url": product.get("image_url") or product.get("image"),
+            "availability": product.get("availability"),
             "source_provider": "DataBlue",
             "last_updated": None,
         }

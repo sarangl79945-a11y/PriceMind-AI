@@ -847,9 +847,9 @@ class ForecastPersistenceTests(unittest.TestCase):
         self.cursor.rowcount = 1
         service = forecast.PriceForecastService(connection_factory=MagicMock(return_value=self.connection))
         summary = service.generate(as_of=date(2026, 2, 4))
-        self.assertEqual(summary["generated"], 2)
+        self.assertEqual(summary["generated"], 3)
         inserts = [call.args[0] for call in self.cursor.execute.call_args_list if "INSERT INTO price_predictions" in call.args[0]]
-        self.assertEqual(len(inserts), 2)
+        self.assertEqual(len(inserts), 3)
         self.assertTrue(all("ON DUPLICATE KEY UPDATE prediction_id = prediction_id" in sql for sql in inserts))
         self.connection.commit.assert_called_once_with()
 
@@ -872,11 +872,11 @@ class ForecastPersistenceTests(unittest.TestCase):
         first = service.generate(as_of=date(2026, 2, 4))
         self.cursor.rowcount = 0
         second = service.generate(as_of=date(2026, 2, 4))
-        self.assertEqual(first["generated"], 2)
+        self.assertEqual(first["generated"], 3)
         self.assertEqual(second["generated"], 0)
-        self.assertEqual(second["existing"], 2)
+        self.assertEqual(second["existing"], 3)
         inserts = [call.args[0] for call in self.cursor.execute.call_args_list if "INSERT INTO price_predictions" in call.args[0]]
-        self.assertEqual(len(inserts), 4)
+        self.assertEqual(len(inserts), 6)
         self.assertTrue(all("ON DUPLICATE KEY UPDATE prediction_id = prediction_id" in sql for sql in inserts))
         self.assertEqual(self.connection.commit.call_count, 2)
 
@@ -930,7 +930,8 @@ class ForecastPersistenceTests(unittest.TestCase):
         with self.assertLogs(forecast.logger, level="ERROR") as logged:
             summary = service.generate(as_of=date(2026, 2, 4))
 
-        self.assertEqual(summary["generated"], 3)
+        # 2 pairs * 3 horizons = 6 total, minus 1 failure for (pair 1, horizon 7) = 5 generated
+        self.assertEqual(summary["generated"], 5)
         self.assertEqual(summary["errors"], 1)
         self.assertEqual(
             summary["failures"],
@@ -984,7 +985,9 @@ class ForecastPersistenceTests(unittest.TestCase):
         with self.assertLogs(forecast.logger, level="ERROR"):
             summary = service.generate(as_of=date(2026, 2, 4))
 
-        self.assertEqual(summary["generated"], 2)
+        # 2 pairs * 3 horizons = 6 total, minus 3 failures for first pair (load failure affects all horizons) = 3
+        # Wait - load failure for first pair means ALL 3 horizons for that pair fail, second pair has 3 horizons
+        self.assertEqual(summary["generated"], 3)
         self.assertEqual(summary["errors"], 1)
         self.assertEqual(
             summary["failures"][0],
@@ -995,7 +998,8 @@ class ForecastPersistenceTests(unittest.TestCase):
                 "error_type": "RuntimeError",
             },
         )
-        self.assertEqual(make_forecast.call_count, 2)
+        # make_forecast should only be called for second pair (3 horizons)
+        self.assertEqual(make_forecast.call_count, 3)
         sql = [call.args[0] for call in self.cursor.execute.call_args_list]
         self.assertIn("ROLLBACK TO SAVEPOINT forecast_pair_0", sql)
         self.connection.commit.assert_called_once_with()
@@ -1038,7 +1042,8 @@ class ForecastPersistenceTests(unittest.TestCase):
         with self.assertLogs(forecast.logger, level="ERROR"):
             summary = service.generate(as_of=date(2026, 2, 4))
 
-        self.assertEqual(summary["generated"], 1)
+        # 3 horizons total, 1 fails on insert = 2 generated
+        self.assertEqual(summary["generated"], 2)
         self.assertEqual(summary["errors"], 1)
         self.assertEqual(summary["failures"][0]["horizon_days"], 7)
         self.assertTrue(insert_failed)
@@ -1138,10 +1143,11 @@ class ForecastPersistenceTests(unittest.TestCase):
             "INSERT INTO price_predictions" in call.args[0]
             for call in self.cursor.execute.call_args_list
         ))
-        self.assertEqual(summary["errors"], 2)
+        # All 3 horizons (7, 15, 30) fail validation
+        self.assertEqual(summary["errors"], 3)
         self.assertEqual(
             [failure["horizon_days"] for failure in summary["failures"]],
-            [7, 30],
+            [7, 15, 30],
         )
         self.connection.commit.assert_called_once_with()
         self.connection.rollback.assert_not_called()
@@ -1176,8 +1182,10 @@ class DashboardForecastLoaderTests(unittest.TestCase):
         cursor.fetchall.side_effect = [
             [
                 self._saved_forecast(8, 7, "101.25", origin),
+                self._saved_forecast(8, 15, "95.25", origin),
                 self._saved_forecast(8, 30, "91.25", origin),
                 self._saved_forecast(9, 7, "201.25", origin),
+                self._saved_forecast(9, 15, "195.25", origin),
                 self._saved_forecast(9, 30, "191.25", origin),
             ],
             daily_rows(105, start=history_start, product_id=4, store_id=8),
@@ -1196,8 +1204,8 @@ class DashboardForecastLoaderTests(unittest.TestCase):
                         for horizon, status in retailer.items()}
              for store_id, retailer in panels.items()},
             {
-                8: {7: Decimal("101.25"), 30: Decimal("91.25")},
-                9: {7: Decimal("201.25"), 30: Decimal("191.25")},
+                8: {7: Decimal("101.25"), 15: Decimal("95.25"), 30: Decimal("91.25")},
+                9: {7: Decimal("201.25"), 15: Decimal("195.25"), 30: Decimal("191.25")},
             },
         )
         self.assertTrue(all(
@@ -1209,7 +1217,7 @@ class DashboardForecastLoaderTests(unittest.TestCase):
         predict_price.assert_not_called()
         query, parameters = cursor.execute.call_args_list[0].args
         self.assertIn("WHERE product_id = %s AND store_id IN", query)
-        self.assertEqual(parameters, (4, 8, 9))
+        self.assertEqual(parameters, (4, 8, 9, 7, 15, 30))
         self.assertEqual(cursor.execute.call_count, 3)
         self.assertTrue(all(
             call.args[0].lstrip().startswith("SELECT")
@@ -1286,6 +1294,57 @@ class DashboardForecastLoaderTests(unittest.TestCase):
                 self.assertIn("Forecast storage is unavailable", panels[store_id][horizon]["reason"])
         cursor.close.assert_called_once_with()
         connection.close.assert_called_once_with()
+
+
+class ARIMACandidateIntegrationTests(unittest.TestCase):
+    def test_arima_wins_when_it_beats_all_models_and_baselines(self):
+        rows = daily_rows(45)
+        candidate = candidate_evaluation(
+            random_forest_mae=Decimal("2.0"),
+            xgboost_mae=Decimal("2.2"),
+            smoothing_mae=Decimal("3.0"),
+            baseline_maes=(Decimal("8.0"), Decimal("7.0")),
+        )
+        arima_eval = {
+            "origins": candidate["origins"],
+            "models": {
+                "arima": {
+                    "predictions": candidate["models"]["random_forest"]["predictions"],
+                    "metrics": {
+                        "mae": Decimal("1.1"),
+                        "rmse": Decimal("1.4"),
+                        "mape_pct": Decimal("1.05"),
+                    },
+                },
+                "simple_exponential_smoothing": candidate["models"]["simple_exponential_smoothing"],
+                "last_observed_price": candidate["models"]["last_observed_price"],
+                "moving_average_7_observations": candidate["models"]["moving_average_7_observations"],
+            },
+        }
+        backtest = {
+            "errors": [Decimal("2")] * 5,
+            "model_mae": Decimal("3.0"),
+            "baseline_mae": {
+                "last_observed_price": Decimal("8.0"),
+                "moving_average_7_observations": Decimal("7.0"),
+            },
+        }
+        with (
+            patch.object(forecast, "_backtest", return_value=backtest),
+            patch.object(forecast, "_evaluate_candidate_models", return_value=candidate),
+            patch.object(forecast, "_evaluate_arima_candidate", return_value=arima_eval),
+            patch.object(forecast.arima, "predict_price", return_value=Decimal("98.50")) as predict_arima,
+        ):
+            result = forecast._forecast_series_for_generation(
+                rows, 7, as_of=date(2026, 2, 14)
+            )
+
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["forecast"]["model_name"], "arima_direct_7d")
+        self.assertEqual(result["forecast"]["predicted_price"], Decimal("98.50"))
+        self.assertEqual(result["forecast"]["backtest_rmse"], Decimal("1.40"))
+        self.assertEqual(result["forecast"]["backtest_mape_pct"], Decimal("1.05"))
+        predict_arima.assert_called_once()
 
 
 if __name__ == "__main__":

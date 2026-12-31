@@ -51,6 +51,10 @@ def build_recommendation(
         return recommendation
 
     benchmark = _reliable_historical_average(history, today)
+    discount_info = _discount_context(history)
+    volatility_pct = _valid_nonnegative(
+        history.get("price_volatility_percentage") if isinstance(history, Mapping) else None
+    )
     validated_forecasts = {
         horizon: _validated_forecast(
             forecasts.get(horizon) if isinstance(forecasts, Mapping) else None,
@@ -63,6 +67,16 @@ def build_recommendation(
     for horizon, forecast in validated_forecasts.items():
         if forecast is not None:
             recommendation[f"predicted_{horizon}_day"] = forecast["predicted_price"]
+
+    evidence = _build_evidence(
+        current,
+        benchmark,
+        discount_info,
+        volatility_pct,
+        validated_forecasts,
+        market_outlook,
+    )
+    recommendation["evidence"] = evidence
 
     signals = {
         horizon: _forecast_direction(forecast, current)
@@ -134,6 +148,46 @@ def build_recommendation(
         })
         return recommendation
 
+    if (
+        benchmark is not None
+        and discount_info.get("is_unusually_high")
+        and current <= benchmark
+    ):
+        recommendation.update({
+            "label": "GOOD DEAL",
+            "tone": "success",
+            "reason": (
+                f"The current verified discount ({discount_info['current_discount']}%) is "
+                "unusually high compared with historical discounts while selling at or below "
+                "the recent average price."
+            ),
+            "difference_amount": (benchmark - current).quantize(_CENT) if benchmark > current else None,
+            "difference_label": "Below the historical average by" if benchmark > current else None,
+        })
+        return recommendation
+
+    if signals and not directions:
+        recommendation.update({
+            "label": "MONITOR PRICE",
+            "tone": "info",
+            "reason": (
+                "Valid saved forecasts stay within 5% of the current price. "
+                "Monitor the price for a stronger drop or verified deal before buying."
+            ),
+        })
+        return recommendation
+
+    if benchmark is not None and volatility_pct is not None and volatility_pct >= Decimal("8"):
+        recommendation.update({
+            "label": "MONITOR PRICE",
+            "tone": "info",
+            "reason": (
+                f"Historical prices show noticeable volatility ({volatility_pct:.1f}% relative "
+                "to average) without a clear directional forecast; monitoring for dips is advised."
+            ),
+        })
+        return recommendation
+
     recommendation["reason"] = (
         "There is not enough recent, consistent evidence to suggest buying now "
         "or waiting for a lower price."
@@ -187,7 +241,61 @@ def _base_result(current, average):
         "predicted_30_day": None,
         "difference_amount": None,
         "difference_label": None,
+        "evidence": [],
     }
+
+
+def _valid_nonnegative(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        return None
+    if not num.is_finite() or num < 0:
+        return None
+    return num
+
+
+def _discount_context(history):
+    if not isinstance(history, Mapping):
+        return {}
+    summary = history.get("discount_summary")
+    if not isinstance(summary, Mapping):
+        return {}
+    current_discount = _valid_nonnegative(summary.get("current_discount_percentage"))
+    avg_discount = _valid_nonnegative(summary.get("average_discount_percentage"))
+    return {
+        "verified_count": _nonnegative_count(summary.get("verified_discount_count")),
+        "current_discount": current_discount,
+        "average_discount": avg_discount,
+        "is_unusually_high": bool(summary.get("is_unusually_high")),
+    }
+
+
+def _build_evidence(
+    current, benchmark, discount_info, volatility_pct, validated_forecasts, market_outlook
+):
+    evidence = [f"Current verified price: ₹{current.quantize(_CENT)}"]
+    if benchmark is not None:
+        evidence.append(f"Recent historical average: ₹{benchmark.quantize(_CENT)}")
+    if discount_info.get("current_discount") is not None:
+        line = f"Current verified discount: {discount_info['current_discount']}%"
+        if discount_info.get("average_discount") is not None:
+            line += f" (historical average {discount_info['average_discount']}%)"
+        evidence.append(line)
+    if volatility_pct is not None:
+        evidence.append(f"Historical price volatility: {volatility_pct.quantize(_CENT)}%")
+    for horizon in (7, 30):
+        forecast = validated_forecasts.get(horizon)
+        if forecast is not None:
+            evidence.append(
+                f"{horizon}-day forecast: ₹{forecast['predicted_price'].quantize(_CENT)} "
+                f"(range ₹{forecast['lower_bound'].quantize(_CENT)}–₹{forecast['upper_bound'].quantize(_CENT)})"
+            )
+    if isinstance(market_outlook, Mapping) and market_outlook.get("available"):
+        evidence.append("Market probability signals were evaluated.")
+    return evidence
 
 
 def _reliable_historical_average(history, today):
@@ -247,6 +355,14 @@ def _validated_forecast(status, horizon, history, today):
     predicted = _valid_price(estimate.get("predicted_price"))
     lower = _valid_price(estimate.get("lower_bound"))
     upper = _valid_price(estimate.get("upper_bound"))
+    backtest_mae = _valid_nonnegative(estimate.get("backtest_mae"))
+    baseline_mae = _valid_nonnegative(estimate.get("baseline_mae"))
+    if (
+        backtest_mae is not None
+        and baseline_mae is not None
+        and backtest_mae > baseline_mae
+    ):
+        return None
     origin = _as_date(estimate.get("forecast_origin_date", estimate.get("origin_date")))
     created = _as_date(estimate.get("created_at"))
     prediction_date = _as_date(estimate.get("prediction_date"))

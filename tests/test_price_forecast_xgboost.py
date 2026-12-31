@@ -6,6 +6,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from services import price_forecast_xgboost as xgboost
+from services import price_forecast_random_forest as rf
 
 
 def observations(count, *, price_fn=None):
@@ -18,12 +19,79 @@ def observations(count, *, price_fn=None):
     ]
 
 
-class XGBoostPredictionTests(unittest.TestCase):
+class XGBoostFeatureTests(unittest.TestCase):
+    def test_fifteen_day_horizon_uses_rf_minimum_observations(self):
+        self.assertEqual(
+            xgboost.minimum_training_observations(15),
+            rf.minimum_training_observations(15),
+        )
+        self.assertEqual(xgboost.minimum_training_observations(15), 50)
+
+    def test_fifteen_day_requires_minimum_observations(self):
+        with self.assertRaisesRegex(
+            xgboost.XGBoostIneligibleError, "supervised examples"
+        ):
+            xgboost.predict_price(observations(47), 15)
+
+    def test_fifteen_day_forecast_output_structure(self):
+        prediction = xgboost.predict_price(observations(60), 15)
+
+        self.assertIsInstance(prediction, Decimal)
+        self.assertGreater(prediction, 0)
+        self.assertLessEqual(prediction, Decimal("99999999.99"))
+        self.assertEqual(prediction.quantize(Decimal("0.01")), prediction)
+
+    def test_seven_day_horizon_remains_supported(self):
+        prediction = xgboost.predict_price(observations(50), 7)
+        self.assertIsInstance(prediction, Decimal)
+
+    def test_thirty_day_horizon_remains_supported(self):
+        prediction = xgboost.predict_price(observations(80), 30)
+        self.assertIsInstance(prediction, Decimal)
+
+    def test_unsupported_horizons_are_rejected(self):
+        for horizon in (1, 10, 60):
+            with self.subTest(horizon=horizon):
+                with self.assertRaisesRegex(ValueError, "horizon_days must be 7, 15, or 30"):
+                    xgboost.minimum_training_observations(horizon)
+
+    def test_handles_missing_or_invalid_data_safely(self):
+        rows = observations(60)
+        rows[5] = {"date": date(2026, 1, 6), "price": Decimal("NaN")}
+
+        with self.assertRaisesRegex(xgboost.XGBoostIneligibleError, "finite positive"):
+            xgboost.predict_price(rows, 15)
+
+    def test_negative_prices_are_rejected(self):
+        rows = observations(60)
+        rows[3] = {"date": date(2026, 1, 4), "price": Decimal("-10")}
+
+        with self.assertRaisesRegex(xgboost.XGBoostIneligibleError, "finite positive"):
+            xgboost.predict_price(rows, 15)
+
     def test_insufficient_supervised_examples_are_explicitly_ineligible(self):
         with self.assertRaisesRegex(
             xgboost.XGBoostIneligibleError, "supervised examples"
         ):
             xgboost.predict_price(observations(35), 7)
+
+    def test_feature_target_alignment_for_all_horizons(self):
+        for horizon in (7, 15, 30):
+            with self.subTest(horizon=horizon):
+                obs = observations(rf.minimum_training_observations(horizon) + 5)
+                features, targets = rf.build_supervised_examples(obs, horizon)
+                self.assertEqual(len(features), len(targets))
+                self.assertGreater(len(targets), 0)
+
+
+class XGBoostPredictionTests(unittest.TestCase):
+    def test_direct_fifteen_day_prediction_is_supported_and_persistable(self):
+        prediction = xgboost.predict_price(observations(80), 15)
+
+        self.assertIsInstance(prediction, Decimal)
+        self.assertGreater(prediction, 0)
+        self.assertLessEqual(prediction, Decimal("99999999.99"))
+        self.assertEqual(prediction.quantize(Decimal("0.01")), prediction)
 
     def test_direct_thirty_day_prediction_is_supported_and_persistable(self):
         prediction = xgboost.predict_price(observations(100), 30)

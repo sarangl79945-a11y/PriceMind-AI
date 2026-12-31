@@ -16,7 +16,7 @@ class PriceHistoryServiceTests(unittest.TestCase):
 
     def _row(self, price, recorded_at, *, history_id=None, store_id=2,
              tracking_source="legacy", collection_run_id=None,
-             collection_completed_at=None):
+             collection_completed_at=None, original_price=None):
         # history_id determines which stored row wins a duplicate timestamp.
         return {
             "product_id": 7,
@@ -24,6 +24,7 @@ class PriceHistoryServiceTests(unittest.TestCase):
             "product_name": "Example Phone",
             "store_name": "Example Store",
             "price": Decimal(str(price)),
+            "original_price": Decimal(str(original_price)) if original_price is not None else None,
             "recorded_at": recorded_at,
             "history_id": history_id,
             "tracking_source": tracking_source,
@@ -192,6 +193,59 @@ class PriceHistoryServiceTests(unittest.TestCase):
             result = history.analyze_price_history(7)
         self.assertIn("error", result)
         self.connection.close.assert_called_once_with()
+
+    def test_calculate_discount_percentage_validates_inputs(self):
+        self.assertEqual(
+            history.calculate_discount_percentage(Decimal("750"), Decimal("1000")),
+            Decimal("25.00"),
+        )
+        for selling, original in (
+            (1000, 1000),
+            (1100, 1000),
+            (0, 1000),
+            (-10, 1000),
+            (500, None),
+            (500, "NaN"),
+            (True, 1000),
+        ):
+            with self.subTest(selling=selling, original=original):
+                self.assertIsNone(history.calculate_discount_percentage(selling, original))
+
+    def test_discount_summary_calculates_stats_trend_and_rejects_invalid_mrp(self):
+        rows = [
+            self._row(900, datetime(2026, 1, 1), history_id=1, original_price=1000),   # 10.00%
+            self._row(800, datetime(2026, 1, 2), history_id=2, original_price=1000),   # 20.00%
+            self._row(850, datetime(2026, 1, 3), history_id=3, original_price=800),    # invalid MRP <= price
+            self._row(700, datetime(2026, 1, 4), history_id=4, original_price=1000),   # 30.00%
+        ]
+        result, _ = self._analyze(rows)
+        summary = result["discount_summary"]
+        self.assertEqual(summary["verified_discount_count"], 3)
+        self.assertEqual(result["data_quality"]["invalid_original_price_count"], 1)
+        self.assertEqual(summary["current_discount_percentage"], Decimal("30.00"))
+        self.assertEqual(summary["average_discount_percentage"], Decimal("20.00"))
+        self.assertEqual(summary["highest_discount_percentage"], Decimal("30.00"))
+        self.assertEqual(summary["lowest_discount_percentage"], Decimal("10.00"))
+        self.assertEqual(summary["discount_trend"], "Increasing")
+        self.assertEqual(summary["discount_change_pp"], Decimal("10.00"))
+        self.assertEqual(summary["comparison_to_average_pp"], Decimal("10.00"))
+        self.assertEqual(summary["comparison_label"], "Above historical average")
+        self.assertFalse(summary["unusually_high_available"])
+        self.assertFalse(summary["is_unusually_high"])
+
+    def test_unusually_high_discount_requires_sufficient_history(self):
+        rows = [
+            self._row(900, datetime(2026, 1, 1), history_id=1, original_price=1000),  # 10%
+            self._row(890, datetime(2026, 1, 2), history_id=2, original_price=1000),  # 11%
+            self._row(900, datetime(2026, 1, 3), history_id=3, original_price=1000),  # 10%
+            self._row(880, datetime(2026, 1, 4), history_id=4, original_price=1000),  # 12%
+            self._row(650, datetime(2026, 1, 5), history_id=5, original_price=1000),  # 35%
+        ]
+        result, _ = self._analyze(rows)
+        summary = result["discount_summary"]
+        self.assertTrue(summary["unusually_high_available"])
+        self.assertTrue(summary["is_unusually_high"])
+        self.assertIn("exceeds", summary["unusually_high_reason"])
 
 
 if __name__ == "__main__":

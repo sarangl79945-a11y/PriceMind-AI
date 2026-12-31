@@ -2,7 +2,7 @@
 
 import logging
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from database import get_db_connection
 
@@ -16,6 +16,7 @@ _HISTORY_SQL = """
         p.product_name,
         s.store_name,
         ph.price,
+        ph.original_price,
         ph.recorded_at,
         ph.tracking_source,
         ph.collection_run_id,
@@ -31,6 +32,25 @@ _HISTORY_SQL = """
 """
 
 _TRACKING_SOURCES = {"legacy", "manual", "automatic"}
+_CENT = Decimal("0.01")
+MIN_DISCOUNT_HISTORY_FOR_ANOMALY = 5
+
+
+def calculate_discount_percentage(selling_price, original_price):
+    """Calculate verified discount percentage or return None if invalid.
+
+    Formula: ((original_price - selling_price) / original_price) * 100
+    Requires finite positive values with original_price > selling_price.
+    """
+    try:
+        selling = _as_decimal(selling_price)
+        original = _as_decimal(original_price)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if original <= selling:
+        return None
+    discount = ((original - selling) / original) * Decimal("100")
+    return discount.quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
 def analyze_price_history(product_id, store_id=None):
@@ -70,6 +90,7 @@ def analyze_price_history(product_id, store_id=None):
     normalized = []
     invalid_count = 0
     missing_timestamp_count = 0
+    invalid_original_price_count = 0
     for sequence, row in enumerate(rows or []):
         recorded_at = _as_timestamp(row.get("recorded_at"))
         if recorded_at is None:
@@ -83,6 +104,23 @@ def analyze_price_history(product_id, store_id=None):
         except (InvalidOperation, TypeError, ValueError):
             invalid_count += 1
             continue
+
+        raw_original = row.get("original_price")
+        original_price = None
+        discount_percentage = None
+        if raw_original is not None:
+            try:
+                candidate_original = _as_decimal(raw_original)
+            except (InvalidOperation, TypeError, ValueError):
+                invalid_original_price_count += 1
+            else:
+                if candidate_original > price:
+                    original_price = candidate_original
+                    discount_percentage = calculate_discount_percentage(
+                        price, original_price
+                    )
+                else:
+                    invalid_original_price_count += 1
 
         source = str(row.get("tracking_source") or "legacy").strip().casefold()
         if source not in _TRACKING_SOURCES:
@@ -101,6 +139,8 @@ def analyze_price_history(product_id, store_id=None):
             "product_name": row.get("product_name"),
             "store_name": row.get("store_name"),
             "price": price,
+            "original_price": original_price,
+            "discount_percentage": discount_percentage,
             "recorded_at": recorded_at,
             "tracking_source": source,
             "collection_run_id": row.get("collection_run_id"),
@@ -128,12 +168,13 @@ def analyze_price_history(product_id, store_id=None):
         "invalid_observation_count": invalid_count,
         "missing_timestamp_count": missing_timestamp_count,
         "duplicate_timestamp_count": duplicate_count,
+        "invalid_original_price_count": invalid_original_price_count,
     }
     return _summarize(product_id, store_id, observations, quality)
 
 
 def _summarize(product_id, store_id, observations, data_quality=None):
-    """Calculate current, historical, volatility, and calendar summaries."""
+    """Calculate current, historical, discount, volatility, and calendar summaries."""
     result = _empty_result(product_id, store_id)
     result["data_quality"] = data_quality or result["data_quality"]
     result["observations"] = observations
@@ -164,6 +205,7 @@ def _summarize(product_id, store_id, observations, data_quality=None):
             for item in observations
             if item["tracking_source"] == "automatic"
         ),
+        "discount_summary": _summarize_discounts(observations),
     })
 
     if len(observations) < 2:
@@ -260,6 +302,107 @@ def _latest_timestamp(values):
     return max(values) if values else None
 
 
+def _empty_discount_summary():
+    return {
+        "verified_discount_count": 0,
+        "current_original_price": None,
+        "current_discount_percentage": None,
+        "average_discount_percentage": None,
+        "highest_discount_percentage": None,
+        "lowest_discount_percentage": None,
+        "discount_trend": "Insufficient data",
+        "discount_change_pp": None,
+        "comparison_to_average_pp": None,
+        "comparison_label": None,
+        "is_unusually_high": False,
+        "unusually_high_available": False,
+        "unusually_high_threshold": None,
+        "unusually_high_reason": (
+            f"At least {MIN_DISCOUNT_HISTORY_FOR_ANOMALY} verified discount observations "
+            "are required to identify unusually high discounts."
+        ),
+    }
+
+
+def _summarize_discounts(observations):
+    summary = _empty_discount_summary()
+    if not observations:
+        return summary
+
+    verified = [
+        item for item in observations
+        if item.get("discount_percentage") is not None
+    ]
+    latest = observations[-1]
+    current_original = latest.get("original_price")
+    current_discount = latest.get("discount_percentage")
+    summary["verified_discount_count"] = len(verified)
+    summary["current_original_price"] = current_original
+    summary["current_discount_percentage"] = current_discount
+
+    if not verified:
+        return summary
+
+    discounts = [item["discount_percentage"] for item in verified]
+    average = (
+        sum(discounts, Decimal("0")) / Decimal(len(discounts))
+    ).quantize(_CENT, rounding=ROUND_HALF_UP)
+    summary["average_discount_percentage"] = average
+    summary["highest_discount_percentage"] = max(discounts)
+    summary["lowest_discount_percentage"] = min(discounts)
+
+    if current_discount is not None:
+        diff_avg = (current_discount - average).quantize(_CENT, rounding=ROUND_HALF_UP)
+        summary["comparison_to_average_pp"] = diff_avg
+        if diff_avg >= Decimal("2.00"):
+            summary["comparison_label"] = "Above historical average"
+        elif diff_avg <= Decimal("-2.00"):
+            summary["comparison_label"] = "Below historical average"
+        else:
+            summary["comparison_label"] = "In line with historical average"
+
+        if len(discounts) >= 2 and verified[-1] is latest:
+            prev_discount = discounts[-2]
+            change_pp = (current_discount - prev_discount).quantize(
+                _CENT, rounding=ROUND_HALF_UP
+            )
+            summary["discount_change_pp"] = change_pp
+            if abs(change_pp) < Decimal("0.50"):
+                summary["discount_trend"] = "Stable"
+            elif change_pp > 0:
+                summary["discount_trend"] = "Increasing"
+            else:
+                summary["discount_trend"] = "Decreasing"
+
+    if len(discounts) >= MIN_DISCOUNT_HISTORY_FOR_ANOMALY and current_discount is not None and verified[-1] is latest:
+        baseline = discounts[:-1]
+        baseline_avg = sum(baseline, Decimal("0")) / Decimal(len(baseline))
+        baseline_std = _population_stddev(baseline)
+        threshold = (
+            baseline_avg + max(Decimal("5.00"), Decimal("1.5") * baseline_std)
+        ).quantize(_CENT, rounding=ROUND_HALF_UP)
+        summary["unusually_high_available"] = True
+        summary["unusually_high_threshold"] = threshold
+        if current_discount >= threshold:
+            summary["is_unusually_high"] = True
+            summary["unusually_high_reason"] = (
+                f"Current verified discount ({current_discount}%) exceeds the historical "
+                f"anomaly threshold ({threshold}%) based on {len(baseline)} prior observations."
+            )
+        else:
+            summary["unusually_high_reason"] = (
+                f"Current verified discount ({current_discount}%) is within the typical "
+                f"historical range (threshold {threshold}%)."
+            )
+    elif len(discounts) >= MIN_DISCOUNT_HISTORY_FOR_ANOMALY and current_discount is None:
+        summary["unusually_high_reason"] = (
+            "The latest observation has no verified original price, so the current "
+            "discount cannot be compared as unusually high."
+        )
+
+    return summary
+
+
 def _empty_result(product_id, store_id):
     """Build defaults shared by empty, insufficient, and database-error cases."""
     return {
@@ -283,6 +426,7 @@ def _empty_result(product_id, store_id):
         "monthly_trends": [],
         "weekly_trend_available": False,
         "monthly_trend_available": False,
+        "discount_summary": _empty_discount_summary(),
         "source_counts": {source: 0 for source in _TRACKING_SOURCES},
         "latest_tracking_source": None,
         "last_automatic_observation_at": None,
@@ -291,6 +435,7 @@ def _empty_result(product_id, store_id):
             "invalid_observation_count": 0,
             "missing_timestamp_count": 0,
             "duplicate_timestamp_count": 0,
+            "invalid_original_price_count": 0,
         },
     }
 

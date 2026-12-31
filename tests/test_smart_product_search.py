@@ -2,7 +2,7 @@ import html
 import os
 import re
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -213,6 +213,7 @@ class SmartProductSearchTests(unittest.TestCase):
         ]
         detail_connection, _ = self._connection(saved_offers, product)
         today = date.today().isoformat()
+        target_date = date.today() + timedelta(days=7)
         self.forecast_mock.side_effect = None
         self.forecast_mock.return_value = {
             1: {
@@ -224,7 +225,8 @@ class SmartProductSearchTests(unittest.TestCase):
                         "upper_bound": Decimal("69000"),
                         "prediction_interval_level": Decimal("80"),
                         "horizon_days": 7,
-                        "origin_date": today,
+                        "forecast_origin_date": today,
+                        "prediction_date": target_date,
                         "training_observation_count": 30,
                         "model_name": "simple_exponential_smoothing",
                         "created_at": today,

@@ -85,8 +85,8 @@ class AIComparisonServiceTests(unittest.TestCase):
         rec = result["recommendations"].get("Cheapest Product")
         
         self.assertIsNotNone(rec)
-            # Mode B uses "price" not "current_price" for the recommendation
-            self.assertEqual(rec["price"], "₹10000.00")
+        # Mode B uses "price" not "current_price" for the recommendation
+        self.assertEqual(rec["price"], "₹10000.00")
 
     def test_price_age_calculation(self):
         """Verify the price rows include correct age and staleness flag."""

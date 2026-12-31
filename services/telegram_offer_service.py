@@ -38,10 +38,525 @@ from services.telegram_offer_media_storage import list_media_records, save_media
 
 SESSION_PATH = PROJECT_DIR / "telegram_offer_session"
 CHANNEL = "@lootscanner"
+TELEGRAM_DEAL_CHANNELS = (
+    "@lootscanner",
+    "@tech24deals",
+    "@dealdost",
+    "@techfactsdeals",
+    "@ind_loot_deals",
+    "@powerloot",
+)
 logger = logging.getLogger(__name__)
 
 
-def ingest_messages(connection, messages):
+async def audit_channel_accessibility(client, channels=TELEGRAM_DEAL_CHANNELS):
+    """Check accessibility, newest/oldest message dates, and total count for each channel."""
+    results = []
+    for ch in channels:
+        try:
+            entity = await client.get_entity(ch)
+            newest = await client.get_messages(entity, limit=1)
+            total = getattr(newest, "total", None)
+            newest_date = newest[0].date.isoformat() if newest else None
+            oldest = await client.get_messages(entity, limit=1, reverse=True)
+            oldest_date = oldest[0].date.isoformat() if oldest else None
+            results.append({
+                "channel": ch,
+                "accessible": True,
+                "total_messages": total,
+                "oldest_date": oldest_date,
+                "newest_date": newest_date,
+            })
+        except Exception as exc:
+            results.append({
+                "channel": ch,
+                "accessible": False,
+                "error": type(exc).__name__,
+            })
+    return results
+
+
+def _load_candidate_products(connection):
+    """Load (product_id, product_name) candidates for offer matching, if available."""
+    if connection is None:
+        return []
+    cursor = None
+    try:
+        cursor = connection.cursor()
+        cursor.execute("SELECT product_id, product_name FROM products")
+        rows = cursor.fetchall()
+        candidates = []
+        for row in rows:
+            if isinstance(row, dict):
+                candidates.append(row)
+            else:
+                candidates.append({"product_id": row[0], "product_name": row[1]})
+        return candidates
+    except Exception:
+        return []
+    finally:
+        if cursor is not None:
+            cursor.close()
+
+
+def get_last_ingested_message_id(connection):
+    """Return the highest telegram_message_id stored in telegram_offers, or 0."""
+    if connection is None:
+        return 0
+    cursor = None
+    try:
+        cursor = connection.cursor()
+        cursor.execute("SELECT COALESCE(MAX(telegram_message_id), 0) FROM telegram_offers")
+        row = cursor.fetchone()
+        if not row:
+            return 0
+        return int(row[0] if not isinstance(row, dict) else next(iter(row.values())) or 0)
+    except Exception:
+        return 0
+    finally:
+        if cursor is not None:
+            cursor.close()
+
+
+async def fetch_historical_messages(
+    client,
+    channel,
+    connection,
+    *,
+    batch_size=50,
+    max_messages=200,
+    min_id=0,
+    max_id=0,
+    max_flood_wait=60,
+):
+    """Fetch and ingest Telegram messages in bounded, idempotent batches."""
+    batch_size = max(1, int(batch_size))
+    max_messages = max(1, int(max_messages))
+    current_max_id = int(max_id or 0)
+    min_id = int(min_id or 0)
+
+    batches = 0
+    messages_fetched = 0
+    offers_ingested = 0
+    last_message_id = None
+
+    while messages_fetched < max_messages:
+        limit = min(batch_size, max_messages - messages_fetched)
+        kwargs = {"limit": limit}
+        if current_max_id > 0:
+            kwargs["max_id"] = current_max_id
+        if min_id > 0:
+            kwargs["min_id"] = min_id
+
+        try:
+            messages = await client.get_messages(channel, **kwargs)
+        except FloodWaitError as exc:
+            wait_seconds = int(getattr(exc, "seconds", 0) or 0)
+            if wait_seconds > max_flood_wait:
+                logger.warning("Stopping collection: FloodWaitError (%ss) exceeds cap.", wait_seconds)
+                break
+            await asyncio.sleep(wait_seconds + 1)
+            continue
+
+        if not messages:
+            break
+
+        batches += 1
+        messages_fetched += len(messages)
+        enriched_messages = [
+            {
+                "id": msg.id,
+                "message": getattr(msg, "message", None),
+                "date": getattr(msg, "date", None),
+                "photo": bool(_image_media_info(msg)),
+                "entities": getattr(msg, "entities", None) or [],
+            }
+            for msg in messages
+        ]
+        parsed_offers = ingest_messages(connection, enriched_messages)
+        offers_ingested += len(parsed_offers)
+
+        oldest_id = min(msg.id for msg in messages)
+        last_message_id = oldest_id if last_message_id is None else min(last_message_id, oldest_id)
+        if len(messages) < limit or oldest_id <= 1:
+            break
+        current_max_id = oldest_id
+
+    return {
+        "batches": batches,
+        "messages_fetched": messages_fetched,
+        "offers_ingested": offers_ingested,
+        "last_message_id": last_message_id,
+    }
+
+
+def get_channel_checkpoint(connection, channel_identity):
+    """Return the last processed message ID for channel_identity, falling back to telegram_offers."""
+    if connection is None:
+        return 0
+    cursor = None
+    try:
+        cursor = connection.cursor()
+        placeholder = "?" if isinstance(connection, sqlite3.Connection) else "%s"
+        cursor.execute(
+            f"SELECT last_message_id FROM telegram_ingestion_checkpoints WHERE channel_identity = {placeholder}",
+            (str(channel_identity),),
+        )
+        row = cursor.fetchone()
+        if row:
+            return int(row[0] if not isinstance(row, dict) else row["last_message_id"] or 0)
+    except Exception:
+        pass
+    finally:
+        if cursor is not None:
+            cursor.close()
+    return get_last_ingested_message_id(connection)
+
+
+def update_channel_checkpoint(connection, channel_identity, last_message_id):
+    """Advance the channel-scoped checkpoint only if last_message_id is greater."""
+    if connection is None or not last_message_id:
+        return False
+    cursor = None
+    try:
+        cursor = connection.cursor()
+        if isinstance(connection, sqlite3.Connection):
+            cursor.execute(
+                """INSERT INTO telegram_ingestion_checkpoints (channel_identity, last_message_id)
+                   VALUES (?, ?)
+                   ON CONFLICT(channel_identity) DO UPDATE SET
+                   last_message_id = MAX(telegram_ingestion_checkpoints.last_message_id, excluded.last_message_id)""",
+                (str(channel_identity), int(last_message_id)),
+            )
+        else:
+            cursor.execute(
+                """INSERT INTO telegram_ingestion_checkpoints (channel_identity, last_message_id)
+                   VALUES (%s, %s)
+                   ON DUPLICATE KEY UPDATE
+                   last_message_id = GREATEST(last_message_id, VALUES(last_message_id))""",
+                (str(channel_identity), int(last_message_id)),
+            )
+        connection.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        if cursor is not None:
+            cursor.close()
+
+
+async def dry_run_historical_collection(
+    client,
+    channel,
+    connection,
+    *,
+    batch_size=50,
+    max_messages=200,
+    max_flood_wait=60,
+):
+    """Inspect historical messages and report counts without writing to the database."""
+    from services.telegram_product_matcher import match_offer_to_product
+
+    batch_size = max(1, int(batch_size))
+    max_messages = max(1, int(max_messages))
+    candidates = _load_candidate_products(connection)
+    current_max_id = 0
+    messages_fetched = 0
+    valid_offers = 0
+    messages_with_offers = 0
+    matched = 0
+    review = 0
+    unmatched = 0
+    skipped_no_offer = 0
+
+    while messages_fetched < max_messages:
+        limit = min(batch_size, max_messages - messages_fetched)
+        kwargs = {"limit": limit}
+        if current_max_id > 0:
+            kwargs["max_id"] = current_max_id
+        try:
+            messages = await client.get_messages(channel, **kwargs)
+        except FloodWaitError as exc:
+            wait_seconds = int(getattr(exc, "seconds", 0) or 0)
+            if wait_seconds > max_flood_wait:
+                break
+            await asyncio.sleep(wait_seconds + 1)
+            continue
+
+        if not messages:
+            break
+
+        messages_fetched += len(messages)
+        enriched = [
+            {
+                "id": msg.id,
+                "message": getattr(msg, "message", None),
+                "date": getattr(msg, "date", None),
+                "photo": bool(_image_media_info(msg)),
+                "entities": getattr(msg, "entities", None) or [],
+            }
+            for msg in messages
+        ]
+        parsed = parse_messages(enriched)
+        valid_msg_ids = set()
+        for offer in parsed:
+            if offer.get("product_name") and offer.get("price") is not None:
+                valid_offers += 1
+                valid_msg_ids.add(offer.get("telegram_message_id"))
+                res = match_offer_to_product(offer.get("product_name"), candidates)
+                if res["match_status"] == "matched":
+                    matched += 1
+                elif res["match_status"] == "review":
+                    review += 1
+                else:
+                    unmatched += 1
+        messages_with_offers += len(valid_msg_ids)
+        skipped_no_offer += sum(1 for m in messages if m.id not in valid_msg_ids)
+
+        oldest_id = min(msg.id for msg in messages)
+        if len(messages) < limit or oldest_id <= 1:
+            break
+        current_max_id = oldest_id
+
+    return {
+        "messages_fetched": messages_fetched,
+        "messages_with_offers": messages_with_offers,
+        "valid_offers": valid_offers,
+        "matched": matched,
+        "review": review,
+        "unmatched": unmatched,
+        "skipped_no_offer": skipped_no_offer,
+    }
+async def dry_run_date_range_collection(
+    client,
+    channels,
+    connection,
+    *,
+    start_date,
+    end_date,
+    batch_size=100,
+    max_flood_wait=60,
+    request_timeout=90,
+    max_retries=3,
+):
+    """Run a read-only date-bounded dry run across multiple Telegram channels."""
+    from datetime import timezone
+    from services.telegram_product_matcher import match_offer_to_product
+
+    def _to_utc(dt):
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    start_dt = _to_utc(start_date)
+    end_dt = _to_utc(end_date)
+    if start_dt is None or end_dt is None:
+        raise ValueError("start_date and end_date are required")
+    if start_dt > end_dt:
+        raise ValueError("start_date must be earlier than or equal to end_date")
+
+    batch_size = max(1, int(batch_size))
+    request_timeout = max(1, int(request_timeout))
+    max_retries = max(1, int(max_retries))
+    candidates = _load_candidate_products(connection)
+
+    per_channel = []
+    totals = {
+        "messages_examined": 0,
+        "messages_with_offers": 0,
+        "valid_offers": 0,
+        "matched": 0,
+        "review": 0,
+        "unmatched": 0,
+        "skipped_no_offer": 0,
+        "parsing_failures": 0,
+    }
+
+    print("\nStarting read-only Telegram historical dry run...", flush=True)
+    print(f"Date range: {start_dt.isoformat()} to {end_dt.isoformat()}", flush=True)
+
+    for channel_index, ch in enumerate(channels, start=1):
+        ch_stats = {
+            "channel": ch,
+            "messages_examined": 0,
+            "messages_with_offers": 0,
+            "valid_offers": 0,
+            "matched": 0,
+            "review": 0,
+            "unmatched": 0,
+            "skipped_no_offer": 0,
+            "parsing_failures": 0,
+            "batches": 0,
+            "oldest_date": None,
+            "newest_date": None,
+            "error": None,
+        }
+
+        print(f"\n[{channel_index}/{len(channels)}] Starting channel: {ch}", flush=True)
+        current_max_id = 0
+        reached_start = False
+
+        try:
+            while not reached_start:
+                kwargs = {"limit": batch_size}
+                if current_max_id > 0:
+                    kwargs["max_id"] = current_max_id
+
+                retry_count = 0
+                while True:
+                    try:
+                        messages = await asyncio.wait_for(
+                            client.get_messages(ch, **kwargs),
+                            timeout=request_timeout,
+                        )
+                        break
+                    except FloodWaitError as exc:
+                        wait_seconds = int(getattr(exc, "seconds", 0) or 0)
+                        if wait_seconds > max_flood_wait:
+                            ch_stats["error"] = f"FloodWaitError({wait_seconds}s) exceeds limit"
+                            messages = None
+                            break
+                        print(f"FloodWait: pausing {wait_seconds + 1}s for {ch}", flush=True)
+                        await asyncio.sleep(wait_seconds + 1)
+                    except asyncio.TimeoutError:
+                        retry_count += 1
+                        if retry_count >= max_retries:
+                            ch_stats["error"] = f"Request timed out after {max_retries} attempts"
+                            messages = None
+                            break
+                        print(f"Request timeout for {ch}; retry {retry_count}/{max_retries}", flush=True)
+                        await asyncio.sleep(3 * retry_count)
+                    except Exception as exc:
+                        error_name = type(exc).__name__
+                        if error_name not in {"PersistentTimestampOutdatedError", "ServerError"}:
+                            raise
+                        retry_count += 1
+                        if retry_count >= max_retries:
+                            ch_stats["error"] = f"{error_name} after {max_retries} attempts: {exc}"
+                            messages = None
+                            break
+                        print(f"Temporary Telegram error {error_name}; retry {retry_count}/{max_retries}", flush=True)
+                        await asyncio.sleep(5 * retry_count)
+
+                if messages is None:
+                    break
+                if not messages:
+                    print(f"No more messages returned for {ch}.", flush=True)
+                    break
+
+                ch_stats["batches"] += 1
+                in_range = []
+                for msg in messages:
+                    msg_dt = _to_utc(getattr(msg, "date", None))
+                    if msg_dt is None:
+                        continue
+                    if msg_dt > end_dt:
+                        continue
+                    if msg_dt < start_dt:
+                        reached_start = True
+                        continue
+                    in_range.append(msg)
+                    iso = msg_dt.isoformat()
+                    if ch_stats["newest_date"] is None or iso > ch_stats["newest_date"]:
+                        ch_stats["newest_date"] = iso
+                    if ch_stats["oldest_date"] is None or iso < ch_stats["oldest_date"]:
+                        ch_stats["oldest_date"] = iso
+
+                if in_range:
+                    ch_stats["messages_examined"] += len(in_range)
+                    enriched = [
+                        {
+                            "id": m.id,
+                            "message": getattr(m, "message", None),
+                            "date": getattr(m, "date", None),
+                            "photo": bool(_image_media_info(m)),
+                            "entities": getattr(m, "entities", None) or [],
+                        }
+                        for m in in_range
+                    ]
+                    try:
+                        parsed = parse_messages(enriched)
+                    except Exception as exc:
+                        print(f"Parsing error in {ch}: {type(exc).__name__}: {exc}", flush=True)
+                        ch_stats["parsing_failures"] += len(in_range)
+                        parsed = []
+
+                    valid_msg_ids = set()
+                    for offer in parsed:
+                        if offer.get("product_name") and offer.get("price") is not None:
+                            ch_stats["valid_offers"] += 1
+                            valid_msg_ids.add(offer.get("telegram_message_id"))
+                            res = match_offer_to_product(offer.get("product_name"), candidates)
+                            if res["match_status"] == "matched":
+                                ch_stats["matched"] += 1
+                            elif res["match_status"] == "review":
+                                ch_stats["review"] += 1
+                            else:
+                                ch_stats["unmatched"] += 1
+
+                    ch_stats["messages_with_offers"] += len(valid_msg_ids)
+                    ch_stats["skipped_no_offer"] += sum(
+                        1 for m in in_range if m.id not in valid_msg_ids
+                    )
+
+                print(
+                    f"  Batch {ch_stats['batches']}: fetched={len(messages)}, "
+                    f"in_range={len(in_range)}, offers={ch_stats['valid_offers']}, "
+                    f"matched={ch_stats['matched']}",
+                    flush=True,
+                )
+
+                oldest_id = min(m.id for m in messages)
+                if len(messages) < batch_size or oldest_id <= 1:
+                    break
+                current_max_id = oldest_id
+
+        except Exception as exc:
+            ch_stats["error"] = f"{type(exc).__name__}: {exc}"
+            print(f"Channel error for {ch}: {ch_stats['error']}", flush=True)
+
+        per_channel.append(ch_stats)
+        for key in totals:
+            totals[key] += ch_stats[key]
+
+        print(
+            f"Finished {ch}: examined={ch_stats['messages_examined']}, "
+            f"valid_offers={ch_stats['valid_offers']}, error={ch_stats['error']}",
+            flush=True,
+        )
+
+    print("\nHistorical dry run finished. No offers were imported.", flush=True)
+    return {"channels": per_channel, "totals": totals}
+
+
+async def collect_incremental_messages(
+    client,
+    channel,
+    connection,
+    *,
+    batch_size=50,
+    max_messages=200,
+):
+    """Fetch only messages newer than the channel's last processed checkpoint."""
+    last_id = get_channel_checkpoint(connection, channel)
+    summary = await fetch_historical_messages(
+        client,
+        channel,
+        connection,
+        batch_size=batch_size,
+        max_messages=max_messages,
+        min_id=last_id,
+    )
+    if summary["messages_fetched"] > 0:
+        newest_id = max(last_id, summary.get("last_message_id") or 0)
+        if newest_id > last_id:
+            update_channel_checkpoint(connection, channel, newest_id)
+    return summary
+
+
+def ingest_messages(connection, messages, candidate_products=None):
     """Parse and idempotently store an already-fetched message collection."""
     parsed_offers = parse_messages(messages)
     offer_counts = {}
@@ -52,7 +567,9 @@ def ingest_messages(connection, messages):
         if offer_counts.get(offer.get("telegram_message_id"), 0) > 1:
             # A message-level collage cannot be attributed to an individual card.
             offer["image_url"] = None
-    save_message_offers(connection, parsed_offers)
+    if candidate_products is None:
+        candidate_products = _load_candidate_products(connection)
+    save_message_offers(connection, parsed_offers, candidate_products=candidate_products)
     return parsed_offers
 
 
@@ -120,9 +637,7 @@ def clear_invalid_image_path(connection, message_id, image_path):
         logger.exception("Could not clear invalid image path for message %s", message_id)
         raise
     finally:
-        cursor.close()
-
-
+        cursor.close() 
 def repair_stored_offer_image_paths(connection, image_storage):
     """Canonicalize valid paths and clear only image paths whose files fail validation."""
     cursor = connection.cursor()
@@ -443,4 +958,4 @@ async def fetch_latest_offers():
 
 
 if __name__ == "__main__":
-    asyncio.run(fetch_latest_offers())
+    asyncio.run(fetch_latest_offers())      

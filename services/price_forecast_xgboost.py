@@ -32,7 +32,7 @@ def predict_price(training_observations, horizon_days):
         features, targets = feature_builder.build_supervised_examples(
             training_observations, horizon_days
         )
-    except feature_builder.RandomForestIneligibleError as error:
+    except (feature_builder.RandomForestIneligibleError, ValueError) as error:
         raise XGBoostIneligibleError(str(error)) from error
 
     if len(targets) < MIN_SUPERVISED_EXAMPLES:

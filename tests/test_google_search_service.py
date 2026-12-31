@@ -69,6 +69,43 @@ class GoogleSearchTests(unittest.TestCase):
         with self.assertRaisesRegex(GoogleSearchError, "server error"):
             service.search_products("phone")
 
+    @patch("services.google_search_service.requests.get")
+    def test_google_discards_non_higher_or_unstructured_original_price(self, get):
+        get.return_value.status_code = 200
+        get.return_value.ok = True
+        get.return_value.json.return_value = {
+            "items": [
+                {
+                    "title": "Phone A",
+                    "link": "https://www.amazon.in/dp/B000000001",
+                    "snippet": "₹50,000",
+                    "pagemap": {
+                        "product": [{"price": "₹50,000", "highPrice": "₹45,000"}],
+                    },
+                },
+                {
+                    "title": "Phone B",
+                    "link": "https://www.amazon.in/dp/B000000002",
+                    "snippet": "₹50,000",
+                    "pagemap": {
+                        "product": [{"highPrice": "₹60,000"}],
+                    },
+                },
+                {
+                    "title": "Phone C",
+                    "link": "https://www.amazon.in/dp/B000000003",
+                    "snippet": "₹50,000",
+                    "pagemap": {
+                        "product": [{"price": "₹50,000", "highPrice": "₹60,000"}],
+                    },
+                },
+            ]
+        }
+        items = GoogleSearchService(api_key="key", search_engine_id="engine").search_products("Phone")
+        self.assertIsNone(items[0]["original_price"])
+        self.assertIsNone(items[1]["original_price"])
+        self.assertEqual(items[2]["original_price"], 60000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

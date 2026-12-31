@@ -3,6 +3,7 @@
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from services.datablue_service import DataBlueService
@@ -135,6 +136,22 @@ def _identify_product(product_url, supplied_name="", supplied_brand=""):
     if exact and exact.get("product_name"):
         return exact, "DataBlue Backup"
     return None, None
+
+
+def _reliable_discount_percentage(price, original_price):
+    """Calculate a discount percentage from two valid prices with a real reduction.
+
+    Returns an integer percentage (e.g. 25) or None if the calculation is not possible.
+    """
+    try:
+        current = Decimal(str(price))
+        original = Decimal(str(original_price))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not current.is_finite() or not original.is_finite() or current < 0 or original <= current:
+        return None
+    percentage = ((original - current) * Decimal("100") / original).quantize(Decimal("0.1"))
+    return int(percentage) if percentage == percentage.to_integral_value() else percentage
 
 
 def find_product_offers(product_url, product_name="", supplied_brand=""):

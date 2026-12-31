@@ -96,7 +96,7 @@ class GoogleSearchService:
             original_price = _money(
                 product_meta.get("highPrice") or offer_meta.get("highPrice")
             )
-            if not price_is_structured:
+            if not price_is_structured or price is None or (original_price is not None and original_price <= price):
                 original_price = None
             image_url = image_meta.get("src")
             retailer = parsed.netloc.lower().removeprefix("www.")

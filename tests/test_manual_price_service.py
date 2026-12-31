@@ -118,6 +118,81 @@ class ManualPriceServiceTests(unittest.TestCase):
         self.assertIn("'manual'", history_insert)
         connection.commit.assert_called_once()
 
+    def test_original_price_only_change_records_history_while_identical_update_skips(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        cursor.fetchone.return_value = {
+            "price_id": 7,
+            "product_id": 3,
+            "store_id": 2,
+            "price": manual_prices.Decimal("49999.00"),
+            "original_price": manual_prices.Decimal("54999.00"),
+        }
+
+        with patch.object(manual_prices, "get_db_connection", return_value=connection):
+            manual_prices.save_product_price(
+                product_name="Example Phone",
+                product_url="https://amazon.in/dp/example",
+                price="49999.00",
+                original_price="59999.00",
+                store_name="Amazon",
+                price_source="manual",
+            )
+        sql_statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertTrue(any("INSERT INTO price_history" in sql for sql in sql_statements))
+
+        cursor.execute.reset_mock()
+        with patch.object(manual_prices, "get_db_connection", return_value=connection):
+            manual_prices.save_product_price(
+                product_name="Example Phone",
+                product_url="https://amazon.in/dp/example",
+                price="49999.00",
+                original_price="59999.00",
+                store_name="Amazon",
+                price_source="manual",
+            )
+        sql_statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertTrue(any("INSERT INTO price_history" in sql for sql in sql_statements))
+
+        cursor.execute.reset_mock()
+        with patch.object(manual_prices, "get_db_connection", return_value=connection):
+            manual_prices.save_product_price(
+                product_name="Example Phone",
+                product_url="https://amazon.in/dp/example",
+                price="49999.00",
+                original_price="54999.00",
+                store_name="Amazon",
+                price_source="manual",
+            )
+        sql_statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertFalse(any("INSERT INTO price_history" in sql for sql in sql_statements))
+
+    def test_invalid_or_lower_original_price_is_cleared_before_saving(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        cursor.fetchone.return_value = {
+            "price_id": 7,
+            "product_id": 3,
+            "store_id": 2,
+            "price": manual_prices.Decimal("40000.00"),
+            "original_price": None,
+        }
+
+        with patch.object(manual_prices, "get_db_connection", return_value=connection):
+            manual_prices.save_product_price(
+                product_name="Example Phone",
+                product_url="https://amazon.in/dp/example",
+                price="49999.00",
+                original_price="45000.00",
+                store_name="Amazon",
+                price_source="manual",
+            )
+        history_call = next(
+            call for call in cursor.execute.call_args_list
+            if "INSERT INTO price_history" in call.args[0]
+        )
+        self.assertIsNone(history_call.args[1][3])
+
 
 class ManualPriceRouteTests(unittest.TestCase):
     def setUp(self):

@@ -100,15 +100,39 @@ def save_offer(connection, offer, offer_index):
         cursor.close()
 
 
-def save_message_offers(connection, offers):
+from services.telegram_product_matcher import (
+    calculate_verified_discount,
+    extract_model_variant,
+    match_offer_to_product,
+)
+
+
+def enrich_offer_with_matcher(offer, candidate_products=None):
+    """Return a copy of offer enriched with variant, verified discount, and product match fields."""
+    enriched = dict(offer)
+    product_name = enriched.get("product_name")
+    if "model_variant" not in enriched:
+        enriched["model_variant"] = extract_model_variant(product_name)
+    if "discount_percentage" not in enriched:
+        enriched["discount_percentage"] = calculate_verified_discount(
+            enriched.get("price"), enriched.get("original_price")
+        )
+    if candidate_products is not None and "match_status" not in enriched:
+        match = match_offer_to_product(product_name, candidate_products)
+        enriched.update(match)
+    return enriched
+
+
+def save_message_offers(connection, offers, candidate_products=None):
     """Save parsed records, assigning stable sequential indices per message."""
     counts = {}
     results = []
     for offer in offers:
-        message_id = offer.get("telegram_message_id")
+        enriched = enrich_offer_with_matcher(offer, candidate_products=candidate_products)
+        message_id = enriched.get("telegram_message_id")
         if message_id is None:
             raise ValueError("telegram_message_id is required for stored offers")
         index = counts.get(message_id, 0)
         counts[message_id] = index + 1
-        results.append(save_offer(connection, offer, index))
+        results.append(save_offer(connection, enriched, index))
     return results

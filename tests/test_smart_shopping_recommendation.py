@@ -170,6 +170,42 @@ class SmartShoppingRecommendationTests(unittest.TestCase):
         )
         self.assertEqual(result["label"], "INSUFFICIENT DATA")
 
+    def test_neutral_valid_forecast_returns_monitor_price_with_evidence(self):
+        result = self._recommend(
+            forecasts={7: self._forecast(7, 102, 99, 104)}
+        )
+        self.assertEqual(result["label"], "MONITOR PRICE")
+        self.assertEqual(result["tone"], "info")
+        self.assertTrue(result["evidence"])
+        self.assertIn("within 5%", result["reason"])
+
+    def test_elevated_volatility_without_forecast_returns_monitor_price(self):
+        history = self._history((100, 115, 90, 120, 95))
+        history["price_volatility_percentage"] = Decimal("12.50")
+        result = self._recommend(current=104, history=history)
+        self.assertEqual(result["label"], "MONITOR PRICE")
+        self.assertIn("volatility", result["reason"].lower())
+
+    def test_unusually_high_verified_discount_supports_good_deal(self):
+        history = self._history((105, 105, 105, 105, 105))
+        history["discount_summary"] = {
+            "verified_discount_count": 5,
+            "current_discount_percentage": Decimal("35.00"),
+            "average_discount_percentage": Decimal("12.00"),
+            "is_unusually_high": True,
+        }
+        result = self._recommend(current=100, history=history)
+        self.assertEqual(result["label"], "GOOD DEAL")
+        self.assertIn("unusually high", result["reason"].lower())
+
+    def test_unreliable_forecast_worse_than_baseline_is_ignored(self):
+        unreliable = self._forecast(7, 115, 110, 120)
+        unreliable["forecast"]["backtest_mae"] = Decimal("12.00")
+        unreliable["forecast"]["baseline_mae"] = Decimal("8.00")
+        result = self._recommend(forecasts={7: unreliable})
+        self.assertEqual(result["label"], "INSUFFICIENT DATA")
+        self.assertIsNone(result["predicted_7_day"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,6 +62,12 @@ class MarketProbabilityServiceTests(unittest.TestCase):
             self.assertTrue(
                 all(isinstance(value, int) for value in outlook["probabilities"].values())
             )
+            self.assertIn("not guaranteed", result["disclaimer"].lower())
+            self.assertIn("explanation", outlook)
+            self.assertGreater(outlook["sample_size"], 0)
+            self.assertIsNotNone(outlook["freshness_days"])
+        self.assertEqual(result["data_summary"]["total_observation_count"], 2)
+        self.assertTrue(result["data_summary"]["is_fresh"])
 
     def test_increasing_decreasing_and_stable_movements_change_the_directional_outlook(self):
         for direction in ("decrease", "increase", "stable"):

@@ -23,10 +23,16 @@
                     <div class="d-flex flex-wrap gap-2 mb-3">
                         {% if product.brand %}<span class="badge text-bg-light border">Brand: {{ product.brand }}</span>{% endif %}
                         {% if product.category %}<span class="badge text-bg-light border">Category: {{ product.category }}</span>{% endif %}
+                        {% if product.get("specifications") %}<span class="badge text-bg-light border">Specs: {{ product.specifications }}</span>{% endif %}
                         {% if is_live %}<span class="badge text-bg-info">Temporary live listing</span>{% endif %}
                     </div>
                     {% if is_live %}
-                    <p class="text-muted mb-0">This provider result is temporary and has not been saved to your PriceMind product list.</p>
+                    <p class="text-muted mb-2">This provider result is temporary and has not been saved to your PriceMind product list.</p>
+                    {% if live_token %}
+                    <form method="POST" action="{{ url_for('save_live_product', token=live_token) }}" class="d-inline">
+                        <button type="submit" class="btn btn-primary btn-sm">Save &amp; Start Price Tracking</button>
+                    </form>
+                    {% endif %}
                     {% endif %}
                 </div>
                 <div class="col-12 col-lg-3">
@@ -74,6 +80,9 @@
                                 {{ offer.store_name or "Retailer not recorded" }}
                                 {% if offer.is_lowest %}
                                 <span class="badge text-bg-success ms-1">Lowest</span>
+                                {% endif %}
+                                {% if offer.get("availability") %}
+                                <small class="d-block fw-normal text-muted">{{ offer.availability }}</small>
                                 {% endif %}
                             </th>
                             <td class="fw-semibold">
@@ -232,9 +241,14 @@
                             </div>
                         </div>
                         {% if recommendation.get("difference_amount") is not none %}
-                        <p class="small fw-semibold mt-3 mb-0">
+                        <p class="small fw-semibold mt-3 mb-2">
                             {{ recommendation.get("difference_label") }} ₹{{ "%.2f"|format(recommendation.difference_amount) }}
                         </p>
+                        {% endif %}
+                        {% if recommendation.get("evidence") %}
+                        <ul class="small text-muted ps-3 mt-2 mb-0">
+                            {% for item in recommendation.evidence %}<li>{{ item }}</li>{% endfor %}
+                        </ul>
                         {% endif %}
                     </article>
                 </div>
@@ -289,9 +303,18 @@
                             {% for factor in outlook.factors %}<li>{{ factor }}</li>{% endfor %}
                         </ul>
                         {% endif %}
+                        {% if outlook.get("explanation") %}
+                        <p class="small text-muted mb-1">{{ outlook.explanation }}</p>
+                        {% endif %}
                         <p class="small text-muted mb-1">
                             Last updated: {% if outlook.get("last_updated") %}{{ outlook.last_updated }}{% else %}Not available{% endif %}
+                            {% if outlook.get("sample_size") %} · Sample size: {{ outlook.sample_size }} point(s){% endif %}
                         </p>
+                        {% if outlook.get("retailer_agreement") and outlook.retailer_agreement.get("available") %}
+                        <p class="small text-muted mb-1">
+                            Retailer agreement: {{ outlook.retailer_agreement.agreeing_retailers }} of {{ outlook.retailer_agreement.available_retailer_count }} retailer(s) agree ({{ outlook.retailer_agreement.dominant_direction }}).
+                        </p>
+                        {% endif %}
                         <p class="small text-muted mb-0">{{ outlook.get("method", "Market-signal estimate") }}</p>
                         {% else %}
                         <p class="small text-muted mb-2">
@@ -307,6 +330,74 @@
                 </div>
                 {% endfor %}
             </div>
+            {% if market_probability_outlook %}
+            {% set data_summary = market_probability_outlook.get("data_summary", {}) %}
+            {% set indicators = market_probability_outlook.get("indicators", {}) %}
+            <div class="border rounded-3 p-3 mt-3 bg-light-subtle">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <h3 class="h6 mb-0">Market Trend Indicators &amp; Data Freshness</h3>
+                    {% if data_summary %}
+                    <span class="small text-muted">
+                        Observations: {{ data_summary.get("total_observation_count", 0) }} ·
+                        Retailers: {{ data_summary.get("retailer_count", 0) }} ·
+                        {% if data_summary.get("latest_observation_at") %}Latest: {{ data_summary.latest_observation_at }}{% else %}No timestamped history{% endif %}
+                    </span>
+                    {% endif %}
+                </div>
+                <div class="row g-2 small">
+                    {% for window_key, window_label in [("7_day", "7-day momentum"), ("14_day", "14-day momentum"), ("30_day", "30-day momentum")] %}
+                    {% set m = indicators.get("momentum", {}).get(window_key, {}) %}
+                    <div class="col-12 col-md-4">
+                        <div class="border rounded-2 p-2 h-100 bg-white">
+                            <span class="text-muted d-block">{{ window_label }}</span>
+                            {% if m.get("available") %}
+                                {% for sid, r in m.get("retailers", {}).items() if r.get("available") %}
+                                <span class="d-block fw-semibold">{% if r.percentage > 0 %}+{% endif %}{{ r.percentage }}%</span>
+                                {% endfor %}
+                            {% else %}
+                                <span class="text-muted">Insufficient window data</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+                <div class="row g-2 small mt-1">
+                    <div class="col-12 col-md-6">
+                        <div class="border rounded-2 p-2 h-100 bg-white">
+                            <span class="text-muted d-block">Historical volatility (30-day)</span>
+                            {% set vol = indicators.get("volatility", {}) %}
+                            {% if vol.get("available") %}
+                                {% for sid, r in vol.get("retailers", {}).items() if r.get("available") %}
+                                <span class="d-block fw-semibold">{{ r.label }} ({{ r.relative_percentage }}%, ₹{{ r.absolute }})</span>
+                                {% endfor %}
+                            {% else %}
+                                <span class="text-muted">Insufficient volatility data</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <div class="border rounded-2 p-2 h-100 bg-white">
+                            <span class="text-muted d-block">Sudden price movement detection</span>
+                            {% set sudden = indicators.get("sudden_movements", {}) %}
+                            {% if sudden.get("available") %}
+                                {% for sid, r in sudden.get("retailers", {}).items() if r.get("available") %}
+                                    {% if r.get("detected") %}
+                                    <span class="d-block fw-semibold text-warning-emphasis">Detected {{ r.direction }} ({% if r.percentage > 0 %}+{% endif %}{{ r.percentage }}% on {{ r.timestamp }})</span>
+                                    {% else %}
+                                    <span class="d-block text-muted">No sudden spike detected (threshold {{ r.threshold_percentage }}%)</span>
+                                    {% endif %}
+                                {% endfor %}
+                            {% else %}
+                                <span class="text-muted">Insufficient history for spike detection</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% if market_probability_outlook.get("disclaimer") %}
+                <p class="small text-muted mt-2 mb-0">{{ market_probability_outlook.disclaimer }}</p>
+                {% endif %}
+            </div>
+            {% endif %}
             {% endif %}
         </div>
     </section>
@@ -358,6 +449,46 @@
                         <span class="ms-2 fw-semibold">Last collection:</span>
                         {% if offer.history.last_collection_at %}{{ offer.history.last_collection_at }}{% else %}No automatic collection recorded{% endif %}
                     </div>
+                    {% set discount_summary = offer.history.get("discount_summary", {}) %}
+                    <section class="border rounded-3 p-3 mb-3 bg-light-subtle" aria-label="Historical discount analytics for {{ offer.store_name or 'retailer' }}">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                            <h4 class="h6 mb-0">Historical discount analytics</h4>
+                            {% if discount_summary.get("is_unusually_high") %}
+                            <span class="badge text-bg-success">Unusually high verified discount</span>
+                            {% elif discount_summary.get("discount_trend") and discount_summary.get("discount_trend") != "Insufficient data" %}
+                            <span class="badge bg-light text-dark border">Discount trend: {{ discount_summary.discount_trend }}</span>
+                            {% endif %}
+                        </div>
+                        {% if discount_summary.get("verified_discount_count", 0) > 0 %}
+                        <div class="row g-2 small">
+                            <div class="col-6 col-md-3">
+                                <span class="text-muted d-block">Verified discount points</span>
+                                <strong>{{ discount_summary.verified_discount_count }}</strong>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <span class="text-muted d-block">Average discount</span>
+                                <strong>{{ "%.2f"|format(discount_summary.average_discount_percentage) }}%</strong>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <span class="text-muted d-block">Highest / Lowest</span>
+                                <strong>{{ "%.2f"|format(discount_summary.highest_discount_percentage) }}% / {{ "%.2f"|format(discount_summary.lowest_discount_percentage) }}%</strong>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <span class="text-muted d-block">Current vs average</span>
+                                <strong>
+                                    {% if discount_summary.get("comparison_label") %}
+                                        {{ discount_summary.comparison_label }} ({% if discount_summary.comparison_to_average_pp > 0 %}+{% endif %}{{ "%.2f"|format(discount_summary.comparison_to_average_pp) }} pp)
+                                    {% else %}
+                                        No current verified MRP
+                                    {% endif %}
+                                </strong>
+                            </div>
+                        </div>
+                        <p class="small text-muted mt-2 mb-0">{{ discount_summary.get("unusually_high_reason", "") }}</p>
+                        {% else %}
+                        <p class="small text-muted mb-0">No verified original MRP history is available to compute discount trends for this retailer.</p>
+                        {% endif %}
+                    </section>
                     {% set quality = offer.history.get("data_quality", {}) %}
                     {% if quality.get("invalid_observation_count", 0) or quality.get("duplicate_timestamp_count", 0) %}
                     <p class="small text-warning-emphasis">
@@ -418,7 +549,7 @@
                                     </span>
                                     {% endif %}
                                 </p>
-                                <p class="small text-muted mb-0">Target date {{ estimate.prediction_date.strftime("%Y-%m-%d") }}. Generated {{ estimate.created_at }} using {{ estimate.model_name }} and {{ estimate.training_observation_count }} observations.</p>
+                                <p class="small text-muted mb-0">Target date {{ estimate.prediction_date.strftime("%Y-%m-%d") }}. Generated {{ estimate.created_at }} using {{ estimate.model_name }} and {{ estimate.training_observation_count }} observations.{% if estimate.get("backtest_mae") is not none %} Backtest MAE ₹{{ "%.2f"|format(estimate.backtest_mae) }}{% if estimate.get("baseline_mae") is not none %} vs baseline ₹{{ "%.2f"|format(estimate.baseline_mae) }}{% endif %}.{% endif %}</p>
                                 {% if horizon == 30 and estimate.training_observation_count < 120 %}
                                 <p class="small text-warning-emphasis mb-0">The minimum threshold is met; 120 or more observations are preferred for this horizon.</p>
                                 {% endif %}
@@ -433,10 +564,11 @@
                     <div class="row g-3" data-price-chart>
                         {% for chart in [
                             {"kind": "history", "title": "Historical prices", "horizon": ""},
+                            {"kind": "discount", "title": "Historical discounts (%)", "horizon": ""},
                             {"kind": "forecast", "title": "7-day forecast", "horizon": "7"},
                             {"kind": "forecast", "title": "30-day forecast", "horizon": "30"}
                         ] %}
-                        <div class="col-12 col-xl-4">
+                        <div class="col-12 col-lg-6">
                             <section class="price-chart-panel h-100" data-chart-kind="{{ chart.kind }}" data-horizon="{{ chart.horizon }}">
                                 <h4 class="h6">{{ chart.title }}</h4>
                                 <div class="price-history-visual">
@@ -457,6 +589,11 @@
                                             {% elif not offer.chart_data.observations %}There are not enough recorded observations to draw a historical graph.
                                             {% elif offer.chart_data.observations|length == 1 %}Only one recorded observation is available; a historical trend line cannot yet be established.
                                             {% else %}Chart requires JavaScript to display saved observations.{% endif %}
+                                        {% elif chart.kind == "discount" %}
+                                            {% if offer.history.error %}Discount history is temporarily unavailable.
+                                            {% elif not offer.chart_data.get("discount_observations") %}No verified discount observations are available to draw a discount graph.
+                                            {% elif offer.chart_data.get("discount_observations")|length == 1 %}Only one verified discount observation is available; a discount trend line cannot yet be established.
+                                            {% else %}Chart requires JavaScript to display saved discount observations.{% endif %}
                                         {% else %}
                                             {% set chart_forecast = offer.chart_data.forecasts.get(chart.horizon|int, {}) %}
                                             {% if not chart_forecast.get("available") %}Forecast graph unavailable — {{ chart_forecast.get("reason", "No eligible saved forecast is available.") }}
@@ -466,7 +603,7 @@
                                     </p>
                                 </div>
                                 <div class="chart-legend small text-muted mt-2">
-                                    <span><i class="chart-legend-key chart-actual-key"></i>Actual</span>
+                                    <span><i class="chart-legend-key chart-actual-key"></i>{% if chart.kind == "discount" %}Verified discount %{% else %}Actual{% endif %}</span>
                                     {% if chart.kind == "forecast" %}
                                     <span><i class="chart-legend-key chart-forecast-key"></i>Saved forecast</span>
                                     <span><i class="chart-legend-key chart-range-key"></i>Confidence range</span>
@@ -563,17 +700,40 @@
             .filter((item) => Number.isFinite(item.time) && Number.isFinite(item.price))
             .sort((left, right) => left.time - right.time);
 
+        const discountObservations = (Array.isArray(data.discount_observations) ? data.discount_observations : [])
+            .map((item) => ({
+                time: parseDate(item.date),
+                date: item.date,
+                price: Number(item.discount_percentage),
+            }))
+            .filter((item) => Number.isFinite(item.time) && Number.isFinite(item.price))
+            .sort((left, right) => left.time - right.time);
+
         chartSet.querySelectorAll(".price-chart-panel").forEach((panel) => {
             const chart = panel.querySelector(".price-data-chart");
             const kind = panel.dataset.chartKind;
             const horizon = Number(panel.dataset.horizon);
             const forecast = kind === "forecast" ? data.forecasts?.[horizon] : null;
-            if (kind === "history" && !observations.length) {
+            const seriesPoints = kind === "discount" ? discountObservations : observations;
+            const formatValue = kind === "discount"
+                ? (value) => `${Number(value).toFixed(1)}%`
+                : (value) => currencyFormat.format(value);
+
+            if (kind === "history" && !seriesPoints.length) {
                 showStatus(
                     panel,
                     data.history_error
                         ? "Price history is temporarily unavailable."
                         : "There are not enough recorded observations to draw a historical graph."
+                );
+                return;
+            }
+            if (kind === "discount" && !seriesPoints.length) {
+                showStatus(
+                    panel,
+                    data.history_error
+                        ? "Discount history is temporarily unavailable."
+                        : "No verified discount observations are available to draw a discount graph."
                 );
                 return;
             }
@@ -599,7 +759,7 @@
                 && Number.isFinite(upperBound)
                 && lowerBound > 0
                 && lowerBound <= upperBound;
-            const values = observations.map((item) => item.price);
+            const values = seriesPoints.map((item) => item.price);
             if (forecast) {
                 values.push(targetPrice);
                 if (hasInterval) values.push(lowerBound, upperBound);
@@ -611,7 +771,7 @@
                 : (maxPrice - minPrice) * 0.1;
             const yMin = Math.max(0, minPrice - pricePadding);
             const yMax = maxPrice + pricePadding;
-            const times = observations.map((item) => item.time);
+            const times = seriesPoints.map((item) => item.time);
             if (forecast) times.push(targetTime);
             let xMin = Math.min(...times);
             let xMax = Math.max(...times);
@@ -637,21 +797,24 @@
                     x: left - 8, y: yPosition + 4, "text-anchor": "end",
                     fill: "#475569", "font-size": "11",
                 });
-                label.textContent = currencyFormat.format(price);
+                label.textContent = formatValue(price);
             }
 
             const actualLine = chart.querySelector(".chart-actual-line");
+            if (kind === "discount") {
+                actualLine.setAttribute("stroke", "#16a34a");
+            }
             actualLine.setAttribute(
                 "points",
-                observations.map((item) => `${x(item.time)},${y(item.price)}`).join(" ")
+                seriesPoints.map((item) => `${x(item.time)},${y(item.price)}`).join(" ")
             );
-            observations.forEach((item) => {
+            seriesPoints.forEach((item) => {
                 const point = append(markers, "circle", {
                     cx: x(item.time), cy: y(item.price), r: "4",
-                    fill: "#2563eb", stroke: "#fff", "stroke-width": "1.5",
+                    fill: kind === "discount" ? "#16a34a" : "#2563eb", stroke: "#fff", "stroke-width": "1.5",
                 });
                 const title = append(point, "title");
-                title.textContent = `${dateFormat.format(new Date(item.time))}: ${currencyFormat.format(item.price)}`;
+                title.textContent = `${dateFormat.format(new Date(item.time))}: ${formatValue(item.price)}`;
             });
 
             if (forecast) {
@@ -699,7 +862,7 @@
             chart.removeAttribute("hidden");
             if (forecast && !observations.length) {
                 showStatus(panel, "No actual history is available to connect to this saved forecast; only the dated forecast point is shown.");
-            } else if (kind === "history" && observations.length === 1) {
+            } else if ((kind === "history" || kind === "discount") && seriesPoints.length === 1) {
                 showStatus(panel, "Only one recorded observation is available; a historical trend line cannot yet be established.");
             } else {
                 showStatus(panel, "");

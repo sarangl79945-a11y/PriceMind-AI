@@ -8,7 +8,7 @@ from statistics import pstdev
 from sklearn.ensemble import RandomForestRegressor
 
 
-SUPPORTED_HORIZONS = (7, 30)
+SUPPORTED_HORIZONS = (7, 15, 30)
 MIN_FEATURE_OBSERVATIONS = 15
 MIN_SUPERVISED_EXAMPLES = 20
 RANDOM_STATE = 42
@@ -112,9 +112,12 @@ def build_supervised_examples(observations, horizon_days):
 def predict_price(training_observations, horizon_days):
     """Fit a bounded direct-horizon model and return a persistable Decimal price."""
     _validate_horizon(horizon_days)
-    features, targets = build_supervised_examples(
-        training_observations, horizon_days
-    )
+    try:
+        features, targets = build_supervised_examples(
+            training_observations, horizon_days
+        )
+    except (TypeError, ValueError) as error:
+        raise RandomForestIneligibleError(str(error)) from error
     if len(targets) < MIN_SUPERVISED_EXAMPLES:
         raise RandomForestIneligibleError(
             f"At least {MIN_SUPERVISED_EXAMPLES} supervised examples are required; "
@@ -198,4 +201,4 @@ def _validate_horizon(horizon_days):
         or not isinstance(horizon_days, int)
         or horizon_days not in SUPPORTED_HORIZONS
     ):
-        raise ValueError("horizon_days must be 7 or 30")
+            raise ValueError("horizon_days must be 7, 15, or 30")
